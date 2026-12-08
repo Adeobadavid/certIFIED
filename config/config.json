@@ -7,6 +7,7 @@
     "url": "https://msmehub.org/youthempoweredng/",
     "course_platform_url": "https://course.msmehub.org/courses/YEP",
     "browser_profile_dir": "data/browser-profile",
+    "use_persistent_profile": true,
     "lesson_workers": 6,
     "max_lessons_per_session": 80,
     "headless": true,

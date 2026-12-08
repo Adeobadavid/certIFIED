@@ -191,15 +191,17 @@ class CourseWorkflow:
                 await self._complete_chunk_parallel(chunk, stop_event)
             else:
                 for it in chunk:
-                    self.item_results[it.ident] = await driver.complete_item(
-                        it, self.participant)
+                    res = await driver.complete_item(it, self.participant)
+                    self.item_results[it.ident] = res
+                    self._log_item(it, res)
             # sequential retry for whatever failed (incl. prerequisite gates)
             for it in chunk:
                 res = self.item_results.get(it.ident)
                 if res is not None and res.ok:
                     continue
-                self.item_results[it.ident] = await driver.complete_item(
-                    it, self.participant)
+                res = await driver.complete_item(it, self.participant)
+                self.item_results[it.ident] = res
+                self._log_item(it, res)
             for it in chunk:
                 res = self.item_results.get(it.ident)
                 (completed if (res and res.ok) else failed).append(it)
@@ -235,6 +237,13 @@ class CourseWorkflow:
                  for i, block in enumerate(blocks)]
         await asyncio.gather(*tasks)
 
+    def _log_item(self, item: LessonItem, res: Outcome) -> None:
+        self.db.log(
+            f"item {item.index}/{len(self.items)} [{item.kind}] "
+            f"{item.ident}: {'ok' if res.ok else 'FAIL'} "
+            f"{res.detail[:110]}",
+            session_id=self.session.get("session_id"))
+
     async def _worker_block(self, worker: ThinkificDriver,
                            block: list[LessonItem], stop_event) -> None:
         if not worker._fast_nav_ready:
@@ -254,10 +263,13 @@ class CourseWorkflow:
                 self.item_results[it.ident] = Outcome(False, "stopped")
                 continue
             try:
-                self.item_results[it.ident] = await worker.complete_item(
-                    it, self.participant)
+                res = await worker.complete_item(it, self.participant)
+                self.item_results[it.ident] = res
+                self._log_item(it, res)
             except Exception as exc:  # noqa: BLE001
-                self.item_results[it.ident] = Outcome(False, str(exc))
+                res = Outcome(False, str(exc))
+                self.item_results[it.ident] = res
+                self._log_item(it, res)
 
     async def stage_assessments(self) -> StageResult:
         quizzes = [i for i in self.items if i.kind == "quiz"]

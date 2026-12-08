@@ -201,6 +201,11 @@ def clean(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
+# URL path segments are plural; the completion dispatch uses singular.
+_KIND_MAP = {"lessons": "lesson", "surveys": "survey", "quizzes": "quiz",
+             "pdfs": "pdf", "texts": "text"}
+
+
 def parse_kind(url: str) -> tuple[str, str]:
     """`.../quizzes/71890162-lesson` -> ('quiz', '71890162')."""
     m = re.search(r"/courses/take/[A-Za-z0-9_-]+/([a-z]+)/(\d+)", url or "")
@@ -208,7 +213,8 @@ def parse_kind(url: str) -> tuple[str, str]:
         m = re.search(r"/(lessons|surveys|quizzes|pdfs|texts)/(\d+)", url or "")
     if not m:
         return "unknown", ""
-    return m.group(1), m.group(2)
+    kind = m.group(1)
+    return _KIND_MAP.get(kind, kind), m.group(2)
 
 
 @dataclass
@@ -263,14 +269,14 @@ class ThinkificDriver:
         raise RuntimeError(f"could not load {url}: {last}")
 
     async def _pass_challenge(self, page: Page | None = None,
-                              max_rounds: int = 5) -> None:
+                              max_rounds: int = 8) -> None:
         """Click through Cloudflare's 'Verify you are human' interstitial.
 
         The widget lives in a nested iframe; without the click the sign-up
         form never renders and every later selector times out.
         """
         page = page or self.page
-        for _ in range(max_rounds):
+        for rnd in range(max_rounds):
             try:
                 body = ((await page.inner_text("body")) or "").lower()
                 title = ((await page.title()) or "").lower()
@@ -281,6 +287,11 @@ class ThinkificDriver:
                     or "just a moment" in body
                     or "checking" in title):
                 return
+            if rnd < 4:
+                # managed challenges usually resolve by themselves;
+                # clicking an unrendered widget does nothing
+                await page.wait_for_timeout(5000)
+                continue
             clicked = False
             for frame in page.frames:
                 if frame == page.main_frame:
@@ -297,10 +308,36 @@ class ThinkificDriver:
                         continue
                 if clicked:
                     break
+            if not clicked:
+                # click the widget by coordinates: the Turnstile checkbox
+                # sits at the left edge of its iframe box
+                for frame in page.frames:
+                    try:
+                        el = await frame.frame_element()
+                        box = await el.bounding_box()
+                    except Exception:
+                        continue
+                    if (box and 100 < box["width"] < 500
+                            and 40 < box["height"] < 120):
+                        try:
+                            await page.mouse.click(
+                                box["x"] + 24,
+                                box["y"] + box["height"] / 2)
+                            clicked = True
+                        except Exception:
+                            pass
+                        break
             await page.wait_for_timeout(2500)
             if not clicked:
                 # give a self-resolving challenge a moment, then re-check
                 continue
+        # last resort: re-roll the Cloudflare verdict with a fresh load
+        try:
+            await page.reload(wait_until="domcontentloaded",
+                              timeout=self.timeout_ms)
+            await page.wait_for_timeout(4000)
+        except Exception:
+            pass
 
     async def wait_content(self, timeout: int = 30000) -> bool:
         try:
@@ -458,13 +495,27 @@ class ThinkificDriver:
             if "/order" in (target.url or ""):
                 await self._finish_order(target)
             if "/courses/take/" not in (target.url or ""):
+                # sign-in can land on the full course catalog instead:
+                # search it for the course and continue from the result
+                await self._enrol_via_catalog()
+                target = await self._newest_page()
+            if "/courses/take/" not in (target.url or ""):
                 await target.goto(PLAYER, wait_until="domcontentloaded",
                                   timeout=self.timeout_ms)
                 if target is not self.page:
                     await self._pass_challenge(target)
                 else:
                     await self._pass_challenge()
-                await target.wait_for_timeout(1200)
+            await target.wait_for_timeout(1200)
+            # the Ember player renders its curriculum asynchronously -
+            # counting anchors immediately reads zero
+            try:
+                await target.wait_for_function(
+                    """() => document.querySelectorAll(
+                        'a[href*="/courses/take/YEP/"]').length > 10""",
+                    timeout=25000)
+            except PWTimeout:
+                pass
             count = await target.locator(
                 f"a[href*='/courses/take/{COURSE_SLUG}/']").count()
             if count >= 5:
@@ -475,6 +526,56 @@ class ThinkificDriver:
             self.log(f"enrol attempt {attempt + 1} incomplete "
                      f"(curriculum={count}, url={target.url})")
         return Outcome(False, "could not enrol", {"url": self.page.url})
+
+    async def _enrol_via_catalog(self) -> None:
+        """After sign-in the site can land on the full course catalog.
+
+        Search it for "Youth Empowered", open the result and enrol there.
+        """
+        try:
+            await self.goto(f"{PLATFORM}/courses")
+            await self.page.wait_for_timeout(800)
+            search = self.page.locator(
+                "input[type='search'], input[name*='search' i], "
+                "input[placeholder*='search' i]").first
+            if not await search.count():
+                search = self.page.locator("input[type='text']").first
+            if await search.count():
+                await search.fill("Youth Empowered")
+                btn = self.page.locator(
+                    "button[type='submit'], button:has-text('Search')").first
+                if await btn.count():
+                    try:
+                        await btn.click(timeout=6000)
+                    except Exception:
+                        await search.press("Enter")
+                else:
+                    await search.press("Enter")
+                await self.page.wait_for_timeout(2500)
+            res = self.page.locator("a").filter(
+                has_text=re.compile(r"youth\s*empowered", re.I)).first
+            if await res.count():
+                try:
+                    await res.click(timeout=10000)
+                except Exception:
+                    pass
+                await self.page.wait_for_timeout(2500)
+            target = await self._newest_page()
+            cta = target.locator(f"a[href*='{ENROL_PATH}']").first
+            if await cta.count():
+                try:
+                    await cta.click(timeout=10000)
+                except Exception:
+                    pass
+                await target.wait_for_timeout(2000)
+                if "/order" in (target.url or ""):
+                    await self._finish_order(target)
+            if "/courses/take/" not in (target.url or ""):
+                await target.goto(PLAYER, wait_until="domcontentloaded",
+                                  timeout=self.timeout_ms)
+                await self._pass_challenge(target)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"catalog enrol failed: {exc}")
 
     async def _newest_page(self) -> Page:
         pages = self.page.context.pages
@@ -686,20 +787,37 @@ class ThinkificDriver:
 
     # -- quiz -----------------------------------------------------------
     async def _complete_quiz(self, item: LessonItem) -> Outcome:
-        picked = await self._pick_choice(self.assessment_option)
-        for label in ("Submit", "Confirm", "Check", "Next", "Finish"):
-            btn = self.page.locator("button").filter(
-                has_text=re.compile(rf"^{label}$", re.I)).first
-            if not await btn.count():
-                continue
-            try:
-                await btn.click(timeout=8000)
-            except Exception:
-                continue
-            await self.page.wait_for_timeout(1200)
-            break
-        if await self._await_completion(12000):
-            return Outcome(True, f"quiz answered ({picked})", {"choice": picked})
+        """Answer quizzes; some are multi-question, so loop like surveys."""
+        picked = "none"
+        for _ in range(10):
+            state = await self.page.evaluate(SURVEY_STATE_JS)
+            if state is None or (not state.get("choices")
+                                  and not state.get("hasTextarea")):
+                break
+            picked = await self._pick_choice(self.assessment_option)
+            advanced = False
+            for label in ("Submit", "Confirm", "Check", "Next", "Finish"):
+                btn = self.page.locator("button").filter(
+                    has_text=re.compile(rf"^{label}$", re.I)).first
+                if not await btn.count():
+                    continue
+                try:
+                    if await btn.is_disabled():
+                        await self.page.wait_for_timeout(400)
+                    await btn.click(timeout=8000)
+                    advanced = True
+                except Exception:
+                    continue
+                break
+            await self.page.wait_for_timeout(900)
+            if await self.is_completed():
+                return Outcome(True, f"quiz answered ({picked})",
+                               {"choice": picked})
+            if not advanced:
+                break
+        if await self._await_completion(10000):
+            return Outcome(True, f"quiz answered ({picked})",
+                           {"choice": picked})
         try:
             label = await self.page.evaluate(MARK_COMPLETE_JS) or ""
         except Exception:
@@ -752,6 +870,16 @@ class ThinkificDriver:
                                participant: dict) -> Outcome:
         answers = self._answers(participant)
         answered = 0
+        state = None
+        # the Ember survey widget renders asynchronously; poll for it
+        for _ in range(12):
+            state = await self.page.evaluate(SURVEY_STATE_JS)
+            if state and (state.get("choices") or state.get("hasTextarea")):
+                break
+            await self.page.wait_for_timeout(1000)
+        if not state or (not state.get("choices")
+                         and not state.get("hasTextarea")):
+            return Outcome(False, "survey widget never rendered")
         for _ in range(20):
             state = await self.page.evaluate(SURVEY_STATE_JS)
             if not state or (not state.get("choices")
