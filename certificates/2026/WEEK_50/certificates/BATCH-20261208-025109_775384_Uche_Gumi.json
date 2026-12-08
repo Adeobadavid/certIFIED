@@ -1,0 +1,19 @@
+{
+  "session_id": "BATCH-20261208-025109-S001-775384",
+  "batch_id": "BATCH-20261208-025109",
+  "participant_name": "Uche Gumi",
+  "participant_email": "uche.gumi@icloud.com",
+  "date": "2026-12-08",
+  "time": "02:54:50",
+  "datetime": "2026-12-08T02:54:50",
+  "year": "2026",
+  "week": "WEEK_50",
+  "image_file": "BATCH-20261208-025109_775384_Uche_Gumi.png",
+  "image_width": 26,
+  "image_height": 25,
+  "sha256": "4c3cce1fdd6d7abe2051a33c2a7d3af5803cdd70295db158e7c33b0bba39d1b3",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "[class*='certificate'] (viewport fallback)"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261208-032316-S001-9A37A8",
+  "batch_id": "BATCH-20261208-032316",
+  "participant_name": "Ifeanyi Wale",
+  "participant_email": "ifeanyi.wale@gmail.com",
+  "date": "2026-12-08",
+  "time": "03:27:05",
+  "datetime": "2026-12-08T03:27:05",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261208-032316_9A37A8_Ifeanyi_Wale.png",
+  "image_width": 1366,
+  "image_height": 1946,
+  "sha256": "0a3b00afeed7513bec5513257a3ac9e7caee4e2973886ed55aed301538ed208a",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "#main-content"
+  }
+}

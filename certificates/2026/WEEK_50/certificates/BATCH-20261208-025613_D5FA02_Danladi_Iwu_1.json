@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261208-025613-S001-D5FA02",
+  "batch_id": "BATCH-20261208-025613",
+  "participant_name": "Danladi Iwu",
+  "participant_email": "danladi.iwu@icloud.com",
+  "date": "2026-12-08",
+  "time": "03:09:49",
+  "datetime": "2026-12-08T03:09:49",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261208-025613_D5FA02_Danladi_Iwu_1.png",
+  "image_width": 0,
+  "image_height": 0,
+  "sha256": "1f1fa4fa4ca2931be6550d76715bcc929fa6aaeea2e6946fcea5cd2754a3f30c",
+  "duplicate_of_existing": true,
+  "stage_details": {
+    "selector": "[class*='certificate']"
+  }
+}

@@ -1,0 +1,353 @@
+"""SQLite database layer for CertIFIED.
+
+Single source of truth for sessions, participants, certificates, errors,
+logs and the learned workflow baseline. Thread-safe: every helper opens a
+short-lived connection, so the Flask server and the automation engine can
+share it without locking problems.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id       TEXT PRIMARY KEY,
+    batch_id         TEXT NOT NULL,
+    participant_id   INTEGER,
+    status           TEXT NOT NULL DEFAULT 'pending',
+    current_stage    TEXT,
+    stage_trace      TEXT,
+    started_at       TEXT,
+    completed_at     TEXT,
+    duration_seconds REAL,
+    retry_count      INTEGER NOT NULL DEFAULT 0,
+    last_error       TEXT,
+    certificate_path TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_batch  ON sessions(batch_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
+
+CREATE TABLE IF NOT EXISTS participants (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    first_name  TEXT NOT NULL,
+    last_name   TEXT NOT NULL,
+    full_name   TEXT NOT NULL,
+    email       TEXT NOT NULL UNIQUE,
+    phone       TEXT NOT NULL,
+    password    TEXT NOT NULL,
+    scenario    TEXT,
+    survey_json TEXT,
+    session_id  TEXT,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_participants_session ON participants(session_id);
+
+CREATE TABLE IF NOT EXISTS certificates (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id       TEXT NOT NULL,
+    participant_name TEXT,
+    batch_id         TEXT,
+    year             TEXT,
+    week             TEXT,
+    image_path       TEXT NOT NULL,
+    metadata_path    TEXT,
+    sha256           TEXT UNIQUE,
+    image_width      INTEGER,
+    image_height     INTEGER,
+    captured_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_certs_session ON certificates(session_id);
+
+CREATE TABLE IF NOT EXISTS errors (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT,
+    batch_id   TEXT,
+    stage      TEXT,
+    message    TEXT NOT NULL,
+    context    TEXT,
+    screenshot TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_errors_session ON errors(session_id);
+
+CREATE TABLE IF NOT EXISTS logs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    level      TEXT NOT NULL DEFAULT 'INFO',
+    message    TEXT NOT NULL,
+    session_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_logs_created ON logs(created_at);
+
+CREATE TABLE IF NOT EXISTS workflow_baseline (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    name      TEXT NOT NULL UNIQUE,
+    stages    TEXT NOT NULL,
+    notes     TEXT,
+    saved_at  TEXT NOT NULL
+);
+"""
+
+
+class Database:
+    """Thin SQLite wrapper used by the whole application."""
+
+    def __init__(self, path: str | None = None):
+        if path is None:
+            path = os.path.join(BASE_DIR, "data", "Cert_remote.sqlite3")
+        self.path = path
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with self.connect() as conn:
+            conn.executescript(SCHEMA)
+            # Lightweight migration: add survey_json to older databases.
+            cols = {r["name"] for r in
+                    conn.execute("PRAGMA table_info(participants)")}
+            if cols and "survey_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE participants ADD COLUMN survey_json TEXT")
+
+    @contextmanager
+    def connect(self):
+        conn = sqlite3.connect(self.path, timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------
+    # generic helpers
+    # ------------------------------------------------------------------
+    @staticmethod
+    def now() -> str:
+        return datetime.now().isoformat(timespec="seconds")
+
+    def query(self, sql: str, params: tuple = ()) -> list[dict]:
+        with self.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def execute(self, sql: str, params: tuple = ()) -> int:
+        with self.connect() as conn:
+            cur = conn.execute(sql, params)
+            return cur.lastrowid if cur.lastrowid is not None else cur.rowcount
+
+    def executemany(self, sql: str, seq: list[tuple]) -> None:
+        with self.connect() as conn:
+            conn.executemany(sql, seq)
+
+    # ------------------------------------------------------------------
+    # logs
+    # ------------------------------------------------------------------
+    def log(self, message: str, level: str = "INFO", session_id: str | None = None):
+        self.execute(
+            "INSERT INTO logs(level, message, session_id, created_at) VALUES (?,?,?,?)",
+            (level, message, session_id, self.now()),
+        )
+
+    def recent_logs(self, limit: int = 100) -> list[dict]:
+        return self.query(
+            "SELECT * FROM logs ORDER BY id DESC LIMIT ?", (limit,))
+
+    # ------------------------------------------------------------------
+    # errors
+    # ------------------------------------------------------------------
+    def record_error(self, message: str, session_id: str | None = None,
+                     batch_id: str | None = None, stage: str | None = None,
+                     context: dict | None = None, screenshot: str | None = None):
+        self.execute(
+            "INSERT INTO errors(session_id, batch_id, stage, message, context,"
+            " screenshot, created_at) VALUES (?,?,?,?,?,?,?)",
+            (session_id, batch_id, stage, message,
+             json.dumps(context) if context else None,
+             screenshot, self.now()),
+        )
+        self.log(f"[{stage or 'engine'}] {message}", level="ERROR",
+                 session_id=session_id)
+
+    def recent_errors(self, limit: int = 50) -> list[dict]:
+        return self.query("SELECT * FROM errors ORDER BY id DESC LIMIT ?", (limit,))
+
+    # ------------------------------------------------------------------
+    # participants
+    # ------------------------------------------------------------------
+    def insert_participant(self, profile: dict, session_id: str | None = None) -> int:
+        return self.execute(
+            "INSERT INTO participants(first_name, last_name, full_name, email,"
+            " phone, password, scenario, survey_json, session_id, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (profile["first_name"], profile["last_name"], profile["full_name"],
+             profile["email"], profile["phone"], profile["password"],
+             profile.get("scenario"),
+             json.dumps(profile.get("survey")) if profile.get("survey") else None,
+             session_id, self.now()),
+        )
+
+    def get_participant(self, participant_id: int) -> dict | None:
+        rows = self.query("SELECT * FROM participants WHERE id = ?", (participant_id,))
+        return rows[0] if rows else None
+
+    # ------------------------------------------------------------------
+    # sessions
+    # ------------------------------------------------------------------
+    def insert_session(self, session_id: str, batch_id: str,
+                       participant_id: int | None = None):
+        self.execute(
+            "INSERT OR REPLACE INTO sessions(session_id, batch_id, participant_id,"
+            " status, retry_count) VALUES (?,?,?,'pending',0)",
+            (session_id, batch_id, participant_id),
+        )
+
+    def update_session(self, session_id: str, **fields):
+        if not fields:
+            return
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        vals = list(fields.values()) + [session_id]
+        self.execute(f"UPDATE sessions SET {cols} WHERE session_id = ?", tuple(vals))
+
+    def get_session(self, session_id: str) -> dict | None:
+        rows = self.query("SELECT * FROM sessions WHERE session_id = ?", (session_id,))
+        return rows[0] if rows else None
+
+    def list_sessions(self, batch_id: str | None = None,
+                      status: str | None = None, limit: int = 200) -> list[dict]:
+        sql = ("SELECT s.*, p.full_name AS participant_name, p.email,"
+               " p.phone FROM sessions s"
+               " LEFT JOIN participants p ON p.id = s.participant_id")
+        where, params = [], []
+        if batch_id:
+            where.append("s.batch_id = ?")
+            params.append(batch_id)
+        if status:
+            where.append("s.status = ?")
+            params.append(status)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY s.rowid DESC LIMIT ?"
+        params.append(limit)
+        return self.query(sql, tuple(params))
+
+    def count_sessions(self, status: str | None = None,
+                      batch_id: str | None = None) -> int:
+        sql = "SELECT COUNT(*) AS n FROM sessions"
+        where, params = [], []
+        if status:
+            where.append("status = ?")
+            params.append(status)
+        if batch_id:
+            where.append("batch_id = ?")
+            params.append(batch_id)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        return self.query(sql, tuple(params))[0]["n"]
+
+    def current_batch(self) -> str | None:
+        rows = self.query(
+            "SELECT batch_id FROM sessions ORDER BY rowid DESC LIMIT 1")
+        return rows[0]["batch_id"] if rows else None
+
+    def failed_session_ids(self, batch_id: str | None = None) -> list[str]:
+        sql = "SELECT session_id FROM sessions WHERE status = 'failed'"
+        params: list = []
+        if batch_id:
+            sql += " AND batch_id = ?"
+            params.append(batch_id)
+        return [r["session_id"] for r in self.query(sql, tuple(params))]
+
+    def pending_session_ids(self, batch_id: str) -> list[str]:
+        rows = self.query(
+            "SELECT session_id FROM sessions WHERE batch_id = ?"
+            " AND status = 'pending' ORDER BY rowid", (batch_id,))
+        return [r["session_id"] for r in rows]
+
+    # ------------------------------------------------------------------
+    # certificates
+    # ------------------------------------------------------------------
+    def insert_certificate(self, cert: dict) -> int:
+        return self.execute(
+            "INSERT OR REPLACE INTO certificates(session_id, participant_name,"
+            " batch_id, year, week, image_path, metadata_path, sha256,"
+            " image_width, image_height, captured_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (cert["session_id"], cert.get("participant_name"),
+             cert.get("batch_id"), cert.get("year"), cert.get("week"),
+             cert["image_path"], cert.get("metadata_path"), cert.get("sha256"),
+             cert.get("image_width"), cert.get("image_height"),
+             cert.get("captured_at", self.now())),
+        )
+
+    def certificate_exists(self, sha256: str) -> bool:
+        rows = self.query("SELECT id FROM certificates WHERE sha256 = ?", (sha256,))
+        return bool(rows)
+
+    def list_certificates(self, limit: int = 200) -> list[dict]:
+        return self.query("SELECT * FROM certificates ORDER BY id DESC LIMIT ?",
+                         (limit,))
+
+    def count_certificates(self) -> int:
+        return self.query("SELECT COUNT(*) AS n FROM certificates")[0]["n"]
+
+    # ------------------------------------------------------------------
+    # workflow baseline
+    # ------------------------------------------------------------------
+    def save_baseline(self, name: str, stages: list[dict], notes: str = ""):
+        self.execute(
+            "INSERT OR REPLACE INTO workflow_baseline(name, stages, notes, saved_at)"
+            " VALUES (?,?,?,?)",
+            (name, json.dumps(stages, default=str), notes, self.now()),
+        )
+
+    def load_baseline(self, name: str = "course") -> dict | None:
+        rows = self.query(
+            "SELECT * FROM workflow_baseline WHERE name = ? ORDER BY id DESC LIMIT 1",
+            (name,))
+        if not rows:
+            return None
+        row = rows[0]
+        row["stages"] = json.loads(row["stages"])
+        return row
+
+    # ------------------------------------------------------------------
+    # stats
+    # ------------------------------------------------------------------
+    def stats(self) -> dict:
+        total = self.count_sessions()
+        completed = self.count_sessions(status="completed")
+        failed = self.count_sessions(status="failed")
+        pending = self.count_sessions(status="pending")
+        running = self.count_sessions(status="running")
+        paused = self.count_sessions(status="paused")
+        batch = self.current_batch()
+        batch_total = self.count_sessions(batch_id=batch) if batch else 0
+        batch_done = self.count_sessions(status="completed", batch_id=batch) if batch else 0
+        return {
+            "total_sessions": total,
+            "successful_sessions": completed,
+            "failed_sessions": failed,
+            "pending_sessions": pending,
+            "running_sessions": running,
+            "paused_sessions": paused,
+            "certificates_captured": self.count_certificates(),
+            "current_batch": batch,
+            "batch_total": batch_total,
+            "batch_completed": batch_done,
+            "batch_progress_pct": round(100.0 * batch_done / batch_total, 1)
+            if batch_total else 0.0,
+        }
+
+
+if __name__ == "__main__":
+    db = Database()
+    print("Database ready at", db.path)
+    print(json.dumps(db.stats(), indent=2))

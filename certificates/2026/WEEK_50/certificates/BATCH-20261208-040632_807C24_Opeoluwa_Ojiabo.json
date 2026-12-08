@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261208-040632-S001-807C24",
+  "batch_id": "BATCH-20261208-040632",
+  "participant_name": "Opeoluwa Ojiabo",
+  "participant_email": "opeoluwa.ojiabo@yahoo.com",
+  "date": "2026-12-08",
+  "time": "04:09:44",
+  "datetime": "2026-12-08T04:09:44",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261208-040632_807C24_Opeoluwa_Ojiabo.png",
+  "image_width": 26,
+  "image_height": 25,
+  "sha256": "1f1fa4fa4ca2931be6550d76715bcc929fa6aaeea2e6946fcea5cd2754a3f30c",
+  "duplicate_of_existing": true,
+  "stage_details": {
+    "selector": "[class*='certificate']"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261208-034325-S001-3E4138",
+  "batch_id": "BATCH-20261208-034325",
+  "participant_name": "Nsirim Alabi",
+  "participant_email": "nsirim.alabi@zoho.com",
+  "date": "2026-12-08",
+  "time": "03:46:56",
+  "datetime": "2026-12-08T03:46:56",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261208-034325_3E4138_Nsirim_Alabi.png",
+  "image_width": 26,
+  "image_height": 25,
+  "sha256": "1f1fa4fa4ca2931be6550d76715bcc929fa6aaeea2e6946fcea5cd2754a3f30c",
+  "duplicate_of_existing": true,
+  "stage_details": {
+    "selector": "[class*='certificate']"
+  }
+}

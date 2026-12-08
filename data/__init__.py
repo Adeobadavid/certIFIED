@@ -1,0 +1,1 @@
+"""Data layer: SQLite database, participant generator, exports."""

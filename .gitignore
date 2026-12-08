@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.pyc
+
+# Chromium persistent profile (machine-local, large)
+data/browser-profile/
+
+# Local run artifacts
+_p*.log
+_p*.png
+*.sqlite3-journal

@@ -1,0 +1,1 @@
+"""Automation layer: browser helper, workflow engine, evidence manager."""
