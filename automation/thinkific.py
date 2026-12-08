@@ -342,11 +342,14 @@ class ThinkificDriver:
                 timeout=20000)
         except PWTimeout:
             self.log("grecaptcha never became ready")
-        await self.page.fill("#user[first_name]", p.get("first_name", ""))
-        await self.page.fill("#user[last_name]", p.get("last_name", ""))
-        await self.page.fill("#user[email]", p.get("email", ""))
-        await self.page.fill("#user[password]", p.get("password", ""))
-        terms = self.page.locator("#user[terms]").first
+        # NOTE: the input ids literally contain brackets
+        # ("user[first_name]"), so plain `#user[first_name]` parses as
+        # id=user + attribute filter and never matches - use name=.
+        await self.page.fill("[name='user[first_name]']", p.get("first_name", ""))
+        await self.page.fill("[name='user[last_name]']", p.get("last_name", ""))
+        await self.page.fill("[name='user[email]']", p.get("email", ""))
+        await self.page.fill("[name='user[password]']", p.get("password", ""))
+        terms = self.page.locator("[name='user[terms]'][type='checkbox']").first
         if await terms.count() and not await terms.is_checked():
             await terms.check(timeout=5000)
         honey = self.page.locator("#confirm-email").first
@@ -358,7 +361,7 @@ class ThinkificDriver:
         await self.page.wait_for_timeout(1200)
         btn = self.page.locator("button.g-recaptcha").first
         if not await btn.count():
-            btn = self.page.locator("button[type='submit']").first
+            btn = self.page.locator("button[type='submit']:visible").first
         await btn.click(timeout=15000)
         try:
             await self.page.wait_for_url(lambda u: "/users/sign_up" not in u,
@@ -387,12 +390,12 @@ class ThinkificDriver:
                 timeout=15000)
         except PWTimeout:
             pass
-        await self.page.fill("#user[email]", p.get("email", ""))
-        await self.page.fill("#user[password]", p.get("password", ""))
+        await self.page.fill("[name='user[email]']", p.get("email", ""))
+        await self.page.fill("[name='user[password]']", p.get("password", ""))
         await self.page.wait_for_timeout(800)
         btn = self.page.locator("button.g-recaptcha").first
         if not await btn.count():
-            btn = self.page.locator("button[type='submit']").first
+            btn = self.page.locator("button[type='submit']:visible").first
         await btn.click(timeout=15000)
         try:
             await self.page.wait_for_url(lambda u: "/users/sign_in" not in u,
@@ -949,6 +952,36 @@ class ThinkificDriver:
                 except Exception:
                     continue
         if not candidates:
+            # Fallback: some certificate pages render a styled <div>
+            # instead of an image. Accept large landscape blocks.
+            found = await page.evaluate("""() => {
+                const out = [];
+                const els = document.querySelectorAll('div');
+                els.forEach((e, i) => {
+                    const r = e.getBoundingClientRect();
+                    const w = r.width, h = r.height;
+                    if (w < 500 || h < 300) return;
+                    const ar = w / h;
+                    if (ar < 0.5 || ar > 2.2) return;
+                    const s = [e.className, e.id].filter(Boolean).join(' ');
+                    out.push({i, w: Math.round(w), h: Math.round(h),
+                               sem: /certificat/i.test(s),
+                               area: Math.round(w * h)});
+                });
+                return out;
+            }""") or []
+            if found:
+                found.sort(key=lambda f: (f["sem"], f["area"]), reverse=True)
+                top = found[0]
+                loc = page.locator("div").nth(top["i"])
+                try:
+                    await loc.scroll_into_view_if_needed(timeout=5000)
+                    data = await loc.screenshot(timeout=25000)
+                    return data, {"selector": f"div#{top['i']}",
+                                  "width": top["w"], "height": top["h"],
+                                  "semantic": top["sem"]}
+                except Exception:
+                    return None, {}
             return None, {}
         candidates.sort(key=lambda c: c[0], reverse=True)
         _, selector, loc, w, h, tag = candidates[0]
