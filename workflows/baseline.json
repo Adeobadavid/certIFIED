@@ -1,65 +1,55 @@
 {
   "stages": [
     {
-      "name": "navigate",
+      "name": "register_or_login",
       "status": "ok",
-      "detail": "title='Youth Empowered'",
-      "url": "https://msmehub.org/youthempoweredng/",
-      "observations": {}
+      "detail": "registered marta.akinbiyi@ymail.com",
+      "url": "https://course.msmehub.org/collections",
+      "observations": {
+        "url": "https://course.msmehub.org/collections"
+      }
     },
     {
       "name": "enter_course",
       "status": "ok",
-      "detail": "navigated to platform: https://course.msmehub.org/courses/YEP",
-      "url": "https://course.msmehub.org/courses/YEP",
-      "observations": {}
+      "detail": "enrolled; 66 curriculum items",
+      "url": "https://course.msmehub.org/courses/take/YEP",
+      "observations": {
+        "url": "https://course.msmehub.org/courses/take/YEP",
+        "items": 66
+      }
     },
     {
-      "name": "register_or_login",
+      "name": "handover",
       "status": "ok",
-      "detail": "signed in via sign_in_link: danladi.iwu@icloud.com",
-      "url": "https://course.msmehub.org/users/sign_in",
-      "observations": {}
-    },
-    {
-      "name": "complete_lessons",
-      "status": "ok",
-      "detail": "returned-to-course: https://course.msmehub.org/courses/YEP; enrolled; order-processed -> https://course.msmehub.org/order?ct=eae06a49-47c0-42fc-9e02-c0209423d435; chapters_expanded=22; videos_fast_forwarded=0; marked_complete=0",
-      "url": "https://course.msmehub.org/courses/YEP",
-      "observations": {}
-    },
-    {
-      "name": "assessments",
-      "status": "skipped",
-      "detail": "no assessment controls found on page",
-      "url": "https://course.msmehub.org/courses/YEP",
-      "observations": {}
-    },
-    {
-      "name": "surveys",
-      "status": "skipped",
-      "detail": "fields={'how_did_you_hear_about_us': False, 'school_name': False}",
-      "url": "https://course.msmehub.org/courses/YEP",
-      "observations": {}
+      "detail": "certificate page captured",
+      "url": "https://course.msmehub.org/courses/take/YEP/completion",
+      "observations": {
+        "width": 1366,
+        "height": 900,
+        "selector": "page-viewport",
+        "url": "https://course.msmehub.org/certificates/s45n8txrso"
+      }
     },
     {
       "name": "certificate",
       "status": "ok",
-      "detail": "captured via [class*='certificate'] (26x25)",
-      "url": "https://course.msmehub.org/courses/YEP",
+      "detail": "certificate page captured",
+      "url": "",
       "observations": {
-        "selector": "[class*='certificate']",
-        "width": 0,
-        "height": 0
+        "width": 1366,
+        "height": 900,
+        "selector": "page-viewport",
+        "url": "https://course.msmehub.org/certificates/s45n8txrso"
       }
     },
     {
       "name": "finalize",
       "status": "ok",
-      "detail": "evidence saved: C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261208-025613_D5FA02_Danladi_Iwu_1.png",
-      "url": "https://course.msmehub.org/courses/YEP",
+      "detail": "evidence saved: C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261209-014210_273A62_Marta_Akinbiyi.png",
+      "url": "https://course.msmehub.org/courses/take/YEP/completion",
       "observations": {}
     }
   ],
-  "notes": "Auto-saved from first successful run"
+  "notes": "Auto-saved from latest successful run"
 }

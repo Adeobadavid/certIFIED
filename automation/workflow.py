@@ -315,7 +315,12 @@ class CourseWorkflow:
                 body = await page.evaluate(
                     "() => (document.body.innerText || '')"
                     ".toLowerCase().slice(0, 6000)")
-                if "certificate" in body and not cert_detail:
+                # strict: the real certificate page says so; the course
+                # pages merely mention the word
+                if (("get your certificate" in body
+                      or "certificate of" in body
+                      or "certificate" in (page.url or "").lower())
+                        and not cert_detail):
                     out = await self.driver.capture_certificate()
                     if out.ok:
                         cert_detail = out.detail

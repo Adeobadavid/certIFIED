@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261209-014210-S001-273A62",
+  "batch_id": "BATCH-20261209-014210",
+  "participant_name": "Marta Akinbiyi",
+  "participant_email": "marta.akinbiyi@ymail.com",
+  "date": "2026-12-09",
+  "time": "01:59:11",
+  "datetime": "2026-12-09T01:59:11",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261209-014210_273A62_Marta_Akinbiyi.png",
+  "image_width": 1366,
+  "image_height": 900,
+  "sha256": "95e38f851f301571a675abdd03e06532d6225a98dc5a15cbfdf9a81294f0015d",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "page-viewport"
+  }
+}
