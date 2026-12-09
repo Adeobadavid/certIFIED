@@ -27,15 +27,40 @@ import time
 from playwright.async_api import (Browser, BrowserContext, Page,
                                  async_playwright)
 
+try:  # optional stealth engine: source-patched Chromium, free key
+    from cloakbrowser import launch_async as _cloak_launch_async
+except Exception:  # pragma: no cover
+    _cloak_launch_async = None
+
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
-LAUNCH_ARGS = [
-    "--disable-blink-features=AutomationControlled",
-]
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ASSIST_EXT_DIR = os.path.join(BASE_DIR, "tools", "turnstile-assist")
+
+
+def launch_args(assist: bool = False) -> list[str]:
+    """Chromium args: stealth flag, optionally plus the assist extension.
+
+    The extension content scripts see inside Cloudflare's nested
+    iframes, but their repeated clicks were measured to reset the
+    Turnstile verification loop - hence opt-in via config rather than
+    on by default.
+    """
+    args = ["--disable-blink-features=AutomationControlled"]
+    if assist and os.path.isdir(ASSIST_EXT_DIR):
+        args += [f"--disable-extensions-except={ASSIST_EXT_DIR}",
+                 f"--load-extension={ASSIST_EXT_DIR}"]
+    return args
 
 INIT_SCRIPT = """
 Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+try {
+  Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
+  Object.defineProperty(navigator, 'languages',
+                        {get: () => ['en-NG', 'en', 'en-US']});
+  if (!window.chrome) { window.chrome = {runtime: {}}; }
+} catch (e) {}
 """
 
 # Cookies that are safe to copy from a shared profile: they only carry
@@ -46,14 +71,15 @@ CLEARANCE_COOKIE_NAMES = {"cf_clearance", "__cf_bm", "cf_chl_2",
 _SHARED: dict[str, dict] = {}
 
 
-async def get_shared_browser(playwright, headless: bool) -> Browser:
+async def get_shared_browser(playwright, headless: bool,
+                            assist: bool = False) -> Browser:
     """Return a Chromium for this event loop, launching it if needed.
 
     Sessions run inside their own ``asyncio.run`` loop, so the cache only
     ever helps within a single loop; a stale entry from a dead loop is
     detected and replaced.
     """
-    key = "headless" if headless else "headed"
+    key = f"{'headless' if headless else 'headed'}-{assist}"
     entry = _SHARED.get(key)
     if entry is not None:
         try:
@@ -70,7 +96,7 @@ async def get_shared_browser(playwright, headless: bool) -> Browser:
         except Exception:
             pass
     browser = await playwright.chromium.launch(headless=headless,
-                                               args=LAUNCH_ARGS)
+                                               args=launch_args(assist))
     _SHARED[key] = {"playwright": playwright, "browser": browser}
     return browser
 
@@ -101,11 +127,19 @@ class BrowserSession:
     """
 
     def __init__(self, headless: bool = True, timeout_ms: int = 60000,
-                 user_data_dir: str | None = None, isolated: bool = True):
+                 user_data_dir: str | None = None, isolated: bool = True,
+                 assist_extension: bool = False, cloak: bool = False,
+                 engine: str = "playwright"):
         self.headless = headless
         self.timeout_ms = timeout_ms
         self.user_data_dir = user_data_dir
         self.isolated = isolated and not user_data_dir
+        self.assist_extension = assist_extension
+        self.cloak = cloak and _cloak_launch_async is not None
+        self.engine = engine
+        self._owns_browser = False
+        self.last_cloak_error = ""
+        self._cdp_driver = None
         self._playwright = None
         self.browser: Browser | None = None
         self.context: BrowserContext | None = None
@@ -118,24 +152,84 @@ class BrowserSession:
     async def __aexit__(self, *exc) -> None:
         await self.stop()
 
-    async def start(self) -> "BrowserSession":
+    async def _start_seleniumbase(self) -> None:
+        """Stealthy Playwright Mode: SeleniumBase owns the browser,
+        Playwright attaches over CDP (tools/SB_CDP_NOTES.md)."""
+        from seleniumbase import cdp_driver
+        self._cdp_driver = await cdp_driver.start_async(
+            headless=self.headless)
+        endpoint = self._cdp_driver.get_endpoint_url()
         self._playwright = await async_playwright().start()
+        self.browser = await self._playwright.chromium.connect_over_cdp(
+            endpoint)
+        self.context = (self.browser.contexts[0]
+                        if self.browser.contexts
+                        else await self.browser.new_context())
+        self.page = (self.context.pages[0]
+                     if self.context.pages else await self.context.new_page())
+        try:
+            self.context.set_default_timeout(self.timeout_ms)
+        except Exception:
+            pass
+
+    async def solve_captcha(self) -> bool:
+        """Hand the captcha to SeleniumBase when one appears."""
+        if self._cdp_driver is None:
+            return False
+        try:
+            await self._cdp_driver.solve_captcha()
+            return True
+        except Exception:
+            return False
+
+    async def start(self) -> "BrowserSession":
+        if self.engine == "seleniumbase":
+            await self._start_seleniumbase()
+            return self
+        if not self.cloak:
+            self._playwright = await async_playwright().start()
         if self.user_data_dir:
             os.makedirs(self.user_data_dir, exist_ok=True)
             self.context = await self._playwright.chromium.launch_persistent_context(
                 self.user_data_dir, headless=self.headless,
-                args=LAUNCH_ARGS, user_agent=USER_AGENT,
+                args=launch_args(self.assist_extension),
+                user_agent=USER_AGENT,
                 viewport={"width": 1366, "height": 900}, locale="en-NG")
             try:
                 await self.context.add_init_script(INIT_SCRIPT)
             except Exception:
                 pass
             self.context.set_default_timeout(self.timeout_ms)
+            # Warm disk cache, cold cookies: a stale cf_clearance makes
+            # Cloudflare re-issue the interstitial on every reload, so
+            # every run starts with a fresh verdict. Each participant
+            # registers/signs in anyway, so no cookies need to survive.
+            try:
+                await self.context.clear_cookies()
+            except Exception:
+                pass
             self.page = (self.context.pages[0]
                          if self.context.pages else await self.context.new_page())
         else:
-            self.browser = await get_shared_browser(self._playwright,
-                                                    self.headless)
+            if self.cloak:
+                # stealth Chromium: source-level patches pass Cloudflare's
+                # managed Turnstile with a single click. Without a license
+                # key (or offline) fall back to stock Playwright Chromium.
+                try:
+                    self.browser = await _cloak_launch_async(
+                        headless=self.headless, humanize=True)
+                    self._owns_browser = True
+                except Exception as exc:
+                    self.last_cloak_error = str(exc)[:160]
+                    if self._playwright is None:
+                        self._playwright = await async_playwright().start()
+                    self.browser = await get_shared_browser(
+                        self._playwright, self.headless,
+                        self.assist_extension)
+            else:
+                self.browser = await get_shared_browser(self._playwright,
+                                                       self.headless,
+                                                       self.assist_extension)
             self.context = await self.browser.new_context(
                 viewport={"width": 1366, "height": 900},
                 locale="en-NG",
@@ -153,11 +247,28 @@ class BrowserSession:
 
     async def stop(self) -> None:
         """Close this participant's context; keep the shared Chromium alive."""
+        if self._cdp_driver is not None:
+            for closer in (lambda: self.browser.close(),
+                           lambda: self._cdp_driver.stop(),
+                           lambda: self._playwright.stop()):
+                try:
+                    await closer()
+                except Exception:
+                    pass
+            self._cdp_driver = None
+            self._playwright = self.browser = self.context = self.page = None
+            return
         try:
             if self.context is not None:
                 await self.context.close()
         except Exception:
             pass
+        if self._owns_browser and self.browser is not None:
+            try:
+                await self.browser.close()
+            except Exception:
+                pass
+            self._owns_browser = False
         if self.user_data_dir:
             try:
                 if self.browser is not None:

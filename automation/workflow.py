@@ -88,6 +88,21 @@ class CourseWorkflow:
         except Exception:
             return None
 
+    # click recorder injected into every page a human navigates to
+    # during handover; Python drains the buffer and logs it
+    _REC_CLICK_JS = """() => {
+  if (window.__CERT_CLICKS_ATTACHED) return;
+  window.__CERT_CLICKS_ATTACHED = true;
+  window.__CERT_CLICKS = window.__CERT_CLICKS || [];
+  document.addEventListener('click', (e) => {
+    const t = e.target || {};
+    const txt = (t.innerText || t.value || t.tagName || '')
+      .toString().trim().replace(/\\s+/g, ' ').slice(0, 80);
+    window.__CERT_CLICKS.push(txt + ' @ ' + location.href.slice(-70));
+  }, true);
+}"""
+
+
     async def _stage(self, name: str, fn, *args, **kwargs) -> StageResult:
         """Run one stage with configured retries."""
         retries = int(self.course.get("step_retries", 2))
@@ -157,85 +172,67 @@ class CourseWorkflow:
                            observations={**out.data, "items": len(items)})
 
     async def stage_complete_lessons(self, stop_event=None) -> StageResult:
-        """Complete every curriculum item, chapter by chapter.
+        """Complete every curriculum item with a work-stealing queue.
 
-        Chapters are prerequisite-gated, so they run strictly in DOM
-        order. Inside a chapter the items are independent, so they are
-        split across forked pages (same authenticated context) and run
-        concurrently. Failures are retried once sequentially.
+        Items are prerequisite-gated chapter by chapter, so a naive
+        chapter-ordered pass leaves most workers idle. Instead all
+        workers pull from one ordered queue: gated items are requeued
+        behind the remaining work (at most twice), so predecessors
+        finish first and successors unlock naturally. Workers keep one
+        page each and use fast in-app navigation between items.
         """
         driver = self.driver
         items = self.items
         if not items:
             return StageResult("complete_lessons", "failed", "no items")
 
-        # group by chapter, preserving DOM order
-        chapters: list[str] = []
-        by_chapter: dict[str, list[LessonItem]] = {}
-        for it in items:
-            key = it.chapter or f"__chapter_{it.index}"
-            if key not in by_chapter:
-                by_chapter[key] = []
-                chapters.append(key)
-            by_chapter[key].append(it)
+        n_workers = max(1, min(int(self.course.get("lesson_workers", 6)),
+                               len(items)))
+        while len(self._workers) < n_workers:
+            self._workers.append(await driver.fork())
 
-        workers = max(1, int(self.course.get("lesson_workers", 6)))
-        completed: list[LessonItem] = []
-        failed: list[LessonItem] = []
+        queue: list[LessonItem] = list(items)
+        requeues: dict[str, int] = {}
+        lock = asyncio.Lock()
+        started = time.monotonic()
 
-        for ch in chapters:
-            if stop_event is not None and stop_event.is_set():
-                break
-            chunk = by_chapter[ch]
-            if workers > 1 and len(chunk) > 1:
-                await self._complete_chunk_parallel(chunk, stop_event)
-            else:
-                for it in chunk:
-                    res = await driver.complete_item(it, self.participant)
-                    self.item_results[it.ident] = res
-                    self._log_item(it, res)
-            # sequential retry for whatever failed (incl. prerequisite gates)
-            for it in chunk:
-                res = self.item_results.get(it.ident)
-                if res is not None and res.ok:
-                    continue
-                res = await driver.complete_item(it, self.participant)
-                self.item_results[it.ident] = res
-                self._log_item(it, res)
-            for it in chunk:
-                res = self.item_results.get(it.ident)
-                (completed if (res and res.ok) else failed).append(it)
-            self.db.log(
-                f"chapter '{ch[:60]}' done: "
-                f"{sum(1 for i in chunk if self.item_results.get(i.ident) and self.item_results[i.ident].ok)}"
-                f"/{len(chunk)}", session_id=self.session.get("session_id"))
+        async def worker(w: ThinkificDriver) -> None:
+            await self._prime_worker(w)
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    return
+                async with lock:
+                    item = queue.pop(0) if queue else None
+                if item is None:
+                    return
+                try:
+                    out = await w.complete_item(item, self.participant)
+                except Exception as exc:  # noqa: BLE001
+                    out = Outcome(False, str(exc))
+                async with lock:
+                    self.item_results[item.ident] = out
+                    self._log_item(item, out)
+                    if not out.ok and requeues.get(item.ident, 0) < 2:
+                        requeues[item.ident] = requeues.get(item.ident, 0) + 1
+                        queue.append(item)
 
-        ok_count = len(completed)
-        detail = f"{ok_count}/{len(items)} items completed"
+        await asyncio.gather(*(worker(w) for w in self._workers[:n_workers]))
+
+        elapsed = time.monotonic() - started
+        completed = [it for it in items
+                     if (self.item_results.get(it.ident) or Outcome(False)).ok]
+        failed = [it for it in items if it not in completed]
+        detail = (f"{len(completed)}/{len(items)} items in "
+                  f"{elapsed:.0f}s on {n_workers} workers")
         if failed:
             detail += "; failed: " + ", ".join(
                 (f.title or f.ident) for f in failed[:6])
-            if ok_count < len(items) * 0.5:
-                return StageResult("complete_lessons", "failed", detail)
-        return StageResult("complete_lessons", "ok" if not failed else "failed",
+        return StageResult("complete_lessons",
+                          "ok" if not failed else "failed",
                           detail,
-                          observations={"completed": ok_count,
-                                         "total": len(items)})
-
-    async def _complete_chunk_parallel(self, chunk: list[LessonItem],
-                                       stop_event) -> None:
-        """Run one chapter's items concurrently on forked pages."""
-        n = min(len(chunk), int(self.course.get("lesson_workers", 6)))
-        blocks: list[list[LessonItem]] = [[] for _ in range(n)]
-        for i, it in enumerate(chunk):
-            blocks[i % n].append(it)
-        blocks = [b for b in blocks if b]
-        # one persistent worker per block, reused across chapters
-        while len(self._workers) < len(blocks):
-            self._workers.append(await self.driver.fork())
-        tasks = [self._worker_block(self._workers[i], block, stop_event)
-                 for i, block in enumerate(blocks)]
-        await asyncio.gather(*tasks)
+                          observations={"completed": len(completed),
+                                         "total": len(items),
+                                         "seconds": round(elapsed, 1)})
 
     def _log_item(self, item: LessonItem, res: Outcome) -> None:
         self.db.log(
@@ -244,32 +241,99 @@ class CourseWorkflow:
             f"{res.detail[:110]}",
             session_id=self.session.get("session_id"))
 
-    async def _worker_block(self, worker: ThinkificDriver,
-                           block: list[LessonItem], stop_event) -> None:
-        if not worker._fast_nav_ready:
-            # load the player once so later items can use fast in-app
-            # navigation instead of full page reloads
+    async def _prime_worker(self, worker: ThinkificDriver) -> None:
+        """Load the player on a worker page and cache curriculum indices.
+
+        With the curriculum cached, later items open via fast in-app
+        navigation instead of full page reloads.
+        """
+        if worker._fast_nav_ready:
+            return
+        try:
+            own = await worker.harvest(reload=True)
+            by_url = {i.url: i for i in own}
+            for it in self.items:
+                mine = by_url.get(it.url)
+                if mine is not None:
+                    it.dom_index = mine.dom_index
+        except Exception:
+            pass
+
+    async def stage_handover(self) -> StageResult:
+        """Human-in-the-loop handover.
+
+        The automation created the account and entered the course; a
+        human now takes the course over. Meanwhile the automation keeps
+        recording - every navigation and every click - snaps the
+        certificate the moment it appears, and the session ends when the
+        human closes the browser window.
+        """
+        page = self.browser.page
+        self._logf("HANDOVER: account created, course entered - a human "
+                   "takes over; automation records every step")
+        seen: set = set()
+
+        async def _nav(frame) -> None:
             try:
-                own = await worker.harvest(reload=True)
-                by_url = {i.url: i for i in own}
-                for it in block:
-                    mine = by_url.get(it.url)
-                    if mine is not None:
-                        it.dom_index = mine.dom_index
+                if frame != frame.page.main_frame:
+                    return
+                u = frame.url or ""
+                if u and u not in seen:
+                    seen.add(u)
+                    self.db.log(f"HUMAN NAV -> {u}",
+                                session_id=self.session.get("session_id"))
+                    await frame.evaluate(self._REC_CLICK_JS)
             except Exception:
                 pass
-        for it in block:
-            if stop_event is not None and stop_event.is_set():
-                self.item_results[it.ident] = Outcome(False, "stopped")
-                continue
+
+        page.on("framenavigated",
+                lambda f: asyncio.ensure_future(_nav(f)))
+        try:
+            await _nav(page.main_frame)
+        except Exception:
+            pass
+
+        closed = asyncio.Event()
+        page.on("close", lambda *_: closed.set())
+
+        cert_detail = ""
+        cert_data: dict = {}
+        started = time.time()
+        while not closed.is_set():
+            if time.time() - started > 5400:
+                break
             try:
-                res = await worker.complete_item(it, self.participant)
-                self.item_results[it.ident] = res
-                self._log_item(it, res)
-            except Exception as exc:  # noqa: BLE001
-                res = Outcome(False, str(exc))
-                self.item_results[it.ident] = res
-                self._log_item(it, res)
+                clicks = await page.evaluate(
+                    "() => { const r = window.__CERT_CLICKS || [];"
+                    " window.__CERT_CLICKS = []; return r; }")
+            except Exception:
+                clicks = []
+            for c in (clicks or [])[:20]:
+                self.db.log(f"HUMAN CLICK -> {str(c)[:140]}",
+                            session_id=self.session.get("session_id"))
+            try:
+                body = await page.evaluate(
+                    "() => (document.body.innerText || '')"
+                    ".toLowerCase().slice(0, 6000)")
+                if "certificate" in body and not cert_detail:
+                    out = await self.driver.capture_certificate()
+                    if out.ok:
+                        cert_detail = out.detail
+                        cert_data = dict(out.data or {})
+                        self.db.log(
+                            f"CERTIFICATE page reached: {cert_detail}",
+                            session_id=self.session.get("session_id"))
+            except Exception:
+                pass
+            await asyncio.sleep(2)
+        self.db.log("HUMAN closed the browser - session ends here",
+                    session_id=self.session.get("session_id"))
+        if cert_detail:
+            return StageResult("handover", "ok", cert_detail,
+                               observations=cert_data)
+        return StageResult("handover", "failed",
+                           "browser closed before the certificate",
+                           observations=cert_data)
 
     async def stage_assessments(self) -> StageResult:
         quizzes = [i for i in self.items if i.kind == "quiz"]
@@ -315,8 +379,13 @@ class CourseWorkflow:
 
     # ------------------------------------------------------------------
     async def run(self, session: dict, participant: dict,
-                 stop_event=None) -> list[dict]:
-        """Execute the full workflow for one session; return the trace."""
+                 stop_event=None, browser: BrowserSession | None = None) -> list[dict]:
+        """Execute the full workflow for one session; return the trace.
+
+        When `browser` is supplied the session reuses it (batch-scoped
+        Chromium keeps Cloudflare clearance warm); otherwise the
+        workflow owns - and closes - a fresh one.
+        """
         self.session = session
         self.participant = participant
         self.trace = []
@@ -324,21 +393,31 @@ class CourseWorkflow:
         self.item_results = {}
         self._workers = []
         timeout_ms = int(self.course.get("navigation_timeout_ms", 60000))
-        self.browser = BrowserSession(
+        owns_browser = browser is None
+        self.browser = browser or BrowserSession(
             headless=bool(self.course.get("headless", True)),
             timeout_ms=timeout_ms,
             user_data_dir=self._profile_dir()
             if self.course.get("use_persistent_profile") else None,
+            assist_extension=bool(self.course.get("assist_extension")),
+            cloak=bool(self.course.get("cloak_browser", True)),
+            engine=str(self.course.get("browser_engine", "playwright")),
         )
-        await self.browser.start()
+        if owns_browser:
+            await self.browser.start()
+        else:
+            await self._swap_identity()
         sid = session.get("session_id")
 
         def _log(message: str) -> None:
             self.db.log(str(message), session_id=sid)
 
+        self._logf = _log
+
         self.driver = ThinkificDriver(
             self.browser.page, timeout_ms=timeout_ms, log=_log,
             assessment_option=participant.get("assessment_option", "B"),
+            solve_captcha=self.browser.solve_captcha,
         )
         try:
             await self._stage("register_or_login",
@@ -347,6 +426,18 @@ class CourseWorkflow:
                 return self.trace_dicts()
             await self._stage("enter_course", self.stage_enter_course)
             if self.trace[-1].status == "failed":
+                return self.trace_dicts()
+            if self.course.get("handover"):
+                # human-in-the-loop: the human takes the course over;
+                # the automation records, snaps the certificate and ends
+                # when the human closes the browser
+                await self._stage("handover", self.stage_handover)
+                hv = self.trace[-1]
+                if hv.status == "ok" and hv.observations.get("_image"):
+                    self._record(StageResult(
+                        "certificate", "ok", hv.detail,
+                        observations=hv.observations))
+                await self._stage("finalize", self.stage_finalize)
                 return self.trace_dicts()
             await self._stage("complete_lessons",
                              self.stage_complete_lessons, stop_event)
@@ -357,9 +448,46 @@ class CourseWorkflow:
         finally:
             for worker in self._workers:
                 await worker.close()
-            await self.browser.stop()
-            self.browser = None
+            self._workers = []
+            if owns_browser:
+                await self.browser.stop()
+                self.browser = None
+            else:
+                await self._reset_page()
         return self.trace_dicts()
+
+    async def _swap_identity(self) -> None:
+        """Drop every cookie between participants.
+
+        The Thinkific session cookie carries identity and must not leak;
+        Cloudflare's clearance does not transfer usefully across the
+        www/course zones either, so a clean jar draws a fresh verdict.
+        """
+        ctx = self.browser.context
+        try:
+            await ctx.clear_cookies()
+        except Exception:
+            pass
+        # one dedicated window, fresh cache every loop: the cached
+        # interstitial/asset bundle must not leak between participants
+        try:
+            page = self.browser.page
+            if page is not None:
+                cdp = await ctx.new_cdp_session(page)
+                await cdp.send("Network.clearBrowserCache")
+        except Exception:
+            pass
+
+    async def _reset_page(self) -> None:
+        """Collapse a shared context back to a single clean page."""
+        ctx = self.browser.context
+        try:
+            pages = ctx.pages
+            for p in pages[1:]:
+                await p.close()
+            self.browser.page = pages[0] if pages else await ctx.new_page()
+        except Exception:
+            pass
 
 
 def _json(obj) -> str:

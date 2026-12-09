@@ -7,10 +7,14 @@
     "url": "https://msmehub.org/youthempoweredng/",
     "course_platform_url": "https://course.msmehub.org/courses/YEP",
     "browser_profile_dir": "data/browser-profile",
-    "use_persistent_profile": true,
+    "use_persistent_profile": false,
+    "handover": true,
+    "assist_extension": false,
+    "cloak_browser": true,
+    "browser_engine": "seleniumbase",
     "lesson_workers": 6,
     "max_lessons_per_session": 80,
-    "headless": true,
+    "headless": false,
     "navigation_timeout_ms": 60000,
     "challenge_wait_seconds": 40,
     "step_retries": 2,
@@ -40,6 +44,14 @@
       "varied": "cycle"
     },
     "notes": "Do not assume option B is always correct; scenarios drive branching and validation tests."
+  },
+  "brain": {
+    "enabled": true,
+    "url": "https://integrate.api.nvidia.com/v1",
+    "model": "meta/llama-3.1-8b-instruct",
+    "api_key": "",
+    "fallback_url": "http://127.0.0.1:11434",
+    "fallback_model": "huihui-coding:latest"
   },
   "evidence": {
     "drive_folder": "",

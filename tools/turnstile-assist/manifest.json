@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "CertIFIED Turnstile Assist",
+  "version": "1.0.0",
+  "description": "Auto-clicks Cloudflare Turnstile / reCAPTCHA checkboxes so the automation behaves like a human clicking through.",
+  "content_scripts": [
+    {
+      "matches": ["https://*.msmehub.org/*", "https://challenges.cloudflare.com/*"],
+      "all_frames": true,
+      "run_at": "document_idle",
+      "js": ["assist.js"]
+    }
+  ]
+}

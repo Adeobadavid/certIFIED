@@ -42,6 +42,7 @@ class Engine:
         self._stop = threading.Event()
         self.current_session: str | None = None
         self.started_at: str | None = None
+        self._browser = None
 
     # ------------------------------------------------------------------
     # public controls
@@ -136,12 +137,54 @@ class Engine:
         return not self._stop.is_set()
 
     def _run_batch(self, batch_id: str, gap: float) -> None:
+        """Run the whole batch on one event loop and one browser."""
+        try:
+            asyncio.run(self._run_batch_async(batch_id, gap))
+        except Exception as exc:  # noqa: BLE001
+            self.db.log(f"Engine crashed: {exc}", level="ERROR")
+        finally:
+            with self.lock:
+                if self.state != self.STOPPED:
+                    self.state = self.IDLE
+            self.db.log("Batch finished" if not self._stop.is_set()
+                        else "Batch stopped")
+
+    async def _open_browser(self):
+        from .browser import BrowserSession
+        course = self.config.get("course", {})
+        browser = BrowserSession(
+            headless=bool(course.get("headless", True)),
+            timeout_ms=int(course.get("navigation_timeout_ms", 60000)),
+            user_data_dir=None,
+            assist_extension=bool(course.get("assist_extension")),
+            cloak=bool(course.get("cloak_browser", True)),
+            engine=str(course.get("browser_engine", "playwright")),
+        )
+        await browser.start()
+        self._browser = browser
+        return browser
+
+    async def _run_batch_async(self, batch_id: str, gap: float) -> None:
+        # Cloudflare hands out verdicts in time-waves: a bad window makes
+        # every sign-up lose. Failed sessions are requeued with a cooldown
+        # so the batch keeps making progress instead of stalling.
+        retry_at: dict[str, float] = {}
+        failures: dict[str, int] = {}
         try:
             while not self._stop.is_set():
                 pending = self.db.pending_session_ids(batch_id)
                 if not pending:
                     break
-                sid = pending[0]
+                waiting = [s for s in pending
+                           if retry_at.get(s, 0.0) > time.monotonic()]
+                runnable = [s for s in pending if s not in set(waiting)]
+                if not runnable:
+                    if waiting:
+                        wake = min(retry_at[s] for s in waiting)
+                        await asyncio.sleep(max(1.0, wake - time.monotonic()))
+                        continue
+                    break
+                sid = runnable[0]
                 session = self.db.get_session(sid)
                 participant_row = None
                 if session and session.get("participant_id"):
@@ -168,9 +211,11 @@ class Engine:
                 self.db.log(f"Session {sid} started", session_id=sid)
                 started = time.monotonic()
                 try:
+                    browser = self._browser or await self._open_browser()
                     wf = CourseWorkflow(self.config, self.db, self.evidence)
-                    trace = asyncio.run(
-                        wf.run(session, profile, stop_event=self._stop))
+                    trace = await wf.run(session, profile,
+                                         stop_event=self._stop,
+                                         browser=browser)
                     ok = any(t["name"] == "finalize"
                              and t["status"] == "ok" for t in trace)
                     failed_stage = next((t for t in trace
@@ -181,9 +226,22 @@ class Engine:
                         sid, status=status, completed_at=Database.now(),
                         duration_seconds=duration,
                         last_error=(failed_stage or {}).get("detail"))
+                    if status != "completed":
+                        failures[sid] = failures.get(sid, 0) + 1
+                        if failures[sid] <= 3:
+                            retry_at[sid] = time.monotonic() + 90
+                            self.db.update_session(
+                                sid, status="pending",
+                                current_stage=None, completed_at=None)
+                            self.db.log(
+                                f"Session {sid} requeued "
+                                f"(attempt {failures[sid]}, retry in 90s)",
+                                session_id=sid)
                     # workflow intelligence
                     report = analyzer.diagnose(trace, None, db=self.db)
-                    note = analyzer.ai_assist(report)
+                    note = await asyncio.to_thread(
+                        analyzer.ai_assist, report,
+                        self.config.get("brain"))
                     self.db.log(f"Diagnosis [{sid}]: {note}",
                                 session_id=sid)
                     if failed_stage:
@@ -208,16 +266,24 @@ class Engine:
                         if not self._wait_if_paused():
                             break
                         deadline = time.monotonic() + gap
-                    time.sleep(0.5)
-            with self.lock:
-                if self.state != self.STOPPED:
-                    self.state = self.IDLE
-            self.db.log("Batch finished" if not self._stop.is_set()
-                        else "Batch stopped")
-        except Exception as exc:  # noqa: BLE001
-            self.db.log(f"Engine crashed: {exc}", level="ERROR")
-            with self.lock:
-                self.state = self.IDLE
+                    await asyncio.sleep(0.5)
+        finally:
+            # requeue any session left mid-flight: a stopped or crashed
+            # batch must never lose work
+            try:
+                for r in self.db.query(
+                        "SELECT session_id FROM sessions "
+                        "WHERE status = 'running'"):
+                    self.db.update_session(r["session_id"], status="pending",
+                                           current_stage=None)
+            except Exception:
+                pass
+            if self._browser is not None:
+                try:
+                    await self._browser.stop()
+                except Exception:
+                    pass
+                self._browser = None
 
     # ------------------------------------------------------------------
     def status(self) -> dict:

@@ -123,19 +123,37 @@ SURVEY_STATE_JS = """
     };
   });
   const ta = root.querySelector('textarea');
+  const inp = root.querySelector('textarea, input[type="text"], '
+                                + 'input[type="tel"], input:not([type])');
+  const selects = Array.from(root.querySelectorAll('select')).map((s, i) => ({
+    idx: i,
+    options: Array.from(s.options).map(o => (o.text || '').trim()),
+  }));
   const buttons = Array.from(root.querySelectorAll('button')).map(b => ({
     text: (b.innerText || '').trim().replace(/\\s+/g, ' '),
     disabled: !!b.disabled,
   }));
   return {
     choices,
+    selects,
     hasTextarea: !!ta,
+    hasInput: !!inp,
     text: (root.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 900),
     buttons,
     hasConfirm: buttons.some(b => /confirm/i.test(b.text)),
   };
 }
 """
+
+# Any of these answers the survey's location/state question.
+NIGERIAN_STATES = [
+    "Abia", "Adamawa", "Akwa Ibom", "Anambra", "Bauchi", "Bayelsa",
+    "Benue", "Borno", "Cross River", "Delta", "Ebonyi", "Edo",
+    "Ekiti", "Enugu", "Gombe", "Imo", "Jigawa", "Kaduna", "Kano",
+    "Katsina", "Kebbi", "Kogi", "Kwara", "Lagos", "Nasarawa",
+    "Niger", "Ogun", "Ondo", "Osun", "Oyo", "Plateau", "Rivers",
+    "Sokoto", "Taraba", "Yobe", "Zamfara", "Federal Capital Territory",
+]
 
 # Video helpers, evaluated inside the Wistia playback iframe.
 VIDEO_STATE_JS = """
@@ -239,21 +257,29 @@ class ThinkificDriver:
     """Drives one authenticated participant through the YEP course."""
 
     def __init__(self, page: Page, timeout_ms: int = 60000,
-                 log=None, assessment_option: str = "B"):
+                 log=None, assessment_option: str = "B",
+                 solve_captcha=None):
         self.page = page
         self.timeout_ms = timeout_ms
         self.log = log or (lambda *a, **k: None)
+        self._solve_captcha = solve_captcha
         self.assessment_option = (assessment_option or "B").upper()
         self.participant_name = ""
         self.items: list[LessonItem] = []
         self._fast_nav_ready = False
+        self._last_confirm_err = ""
 
     # ------------------------------------------------------------------
     # low level navigation
     # ------------------------------------------------------------------
     async def goto(self, url: str, timeout: int | None = None,
                    tries: int = 3) -> str:
-        """Navigate with retries - the host is occasionally flaky."""
+        """Navigate with retries - the host is occasionally flaky.
+
+        Each navigation re-rolls Cloudflare's verdict: if the interstitial
+        survives the challenge handler, the page is reloaded until it
+        clears (a fresh verdict comes with every load).
+        """
         timeout = timeout or self.timeout_ms
         last: Exception | None = None
         for attempt in range(tries):
@@ -268,76 +294,68 @@ class ThinkificDriver:
                 await asyncio.sleep(2 + attempt * 2)
         raise RuntimeError(f"could not load {url}: {last}")
 
+    async def _is_challenged(self, page: Page | None = None) -> bool:
+        page = page or self.page
+        try:
+            body = ((await page.inner_text("body")) or "").lower()
+        except Exception:
+            return False
+        return ("verify you are human" in body
+                or "security verification" in body
+                or "just a moment" in body)
+
     async def _pass_challenge(self, page: Page | None = None,
                               max_rounds: int = 8) -> None:
-        """Click through Cloudflare's 'Verify you are human' interstitial.
+        """Get through Cloudflare's 'Verify you are human' interstitial.
 
-        The widget lives in a nested iframe; without the click the sign-up
-        form never renders and every later selector times out.
+        The verdict is drawn per connection: managed challenges often
+        self-resolve in a few seconds, otherwise the cookies are dropped
+        and the page reloaded to draw a fresh one. Clicking the widget
+        only helps once it has fully rendered, so it stays a last resort.
         """
         page = page or self.page
         for rnd in range(max_rounds):
+            if not await self._is_challenged(page):
+                return
+            if rnd < 6:
+                # ~60 s of patience: a clean verdict self-resolves, and a
+                # human watching the visible window can click through
+                await asyncio.sleep(10000/1000)
+                continue
             try:
-                body = ((await page.inner_text("body")) or "").lower()
-                title = ((await page.title()) or "").lower()
+                await page.context.clear_cookies()
+            except Exception:
+                pass
+            try:
+                await page.reload(wait_until="domcontentloaded",
+                                  timeout=self.timeout_ms)
             except Exception:
                 return
-            if not ("verify you are human" in body
-                    or "security verification" in body
-                    or "just a moment" in body
-                    or "checking" in title):
-                return
-            if rnd < 4:
-                # managed challenges usually resolve by themselves;
-                # clicking an unrendered widget does nothing
-                await page.wait_for_timeout(5000)
+            await asyncio.sleep(10000/1000)
+        if not await self._is_challenged(page):
+            return
+        # last resort: let SeleniumBase solve the captcha, then click
+        # the rendered widget box and wait it out
+        if self._solve_captcha is not None:
+            try:
+                await self._solve_captcha()
+            except Exception:
+                pass
+        for frame in page.frames:
+            try:
+                el = await frame.frame_element()
+                box = await el.bounding_box()
+            except Exception:
                 continue
-            clicked = False
-            for frame in page.frames:
-                if frame == page.main_frame:
-                    continue
-                for sel in ("input[type='checkbox']", ".cb-c",
-                            "input", "label"):
-                    try:
-                        loc = frame.locator(sel).first
-                        if await loc.count():
-                            await loc.click(timeout=3000)
-                            clicked = True
-                            break
-                    except Exception:
-                        continue
-                if clicked:
-                    break
-            if not clicked:
-                # click the widget by coordinates: the Turnstile checkbox
-                # sits at the left edge of its iframe box
-                for frame in page.frames:
-                    try:
-                        el = await frame.frame_element()
-                        box = await el.bounding_box()
-                    except Exception:
-                        continue
-                    if (box and 100 < box["width"] < 500
-                            and 40 < box["height"] < 120):
-                        try:
-                            await page.mouse.click(
-                                box["x"] + 24,
-                                box["y"] + box["height"] / 2)
-                            clicked = True
-                        except Exception:
-                            pass
-                        break
-            await page.wait_for_timeout(2500)
-            if not clicked:
-                # give a self-resolving challenge a moment, then re-check
-                continue
-        # last resort: re-roll the Cloudflare verdict with a fresh load
-        try:
-            await page.reload(wait_until="domcontentloaded",
-                              timeout=self.timeout_ms)
-            await page.wait_for_timeout(4000)
-        except Exception:
-            pass
+            if (box and 100 < box["width"] < 500
+                    and 40 < box["height"] < 120):
+                try:
+                    await page.mouse.click(box["x"] + 24,
+                                          box["y"] + box["height"] / 2)
+                except Exception:
+                    pass
+                break
+        await asyncio.sleep(5000/1000)
 
     async def wait_content(self, timeout: int = 30000) -> bool:
         try:
@@ -367,10 +385,54 @@ class ThinkificDriver:
     # ------------------------------------------------------------------
     # authentication
     # ------------------------------------------------------------------
+    async def _open_create_account(self) -> bool:
+        """Enter through the site's own link: the sign-in page carries a
+        "Create account" button, and that path renders the form without
+        tripping the interstitial. Returns True when the form shows."""
+        for url in (SIGN_IN, PUBLIC_COURSE):
+            try:
+                await self.goto(url)
+            except Exception:
+                continue
+            btn = self.page.locator(
+                "a:has-text('Create account'), a:has-text('Create an "
+                "account'), button:has-text('Create account'), "
+                "a:has-text('Sign up'), a:has-text('Register')").first
+            if not await btn.count():
+                continue
+            try:
+                await btn.click(timeout=8000)
+            except Exception:
+                continue
+            await asyncio.sleep(1500/1000)
+            try:
+                await self.page.wait_for_selector(
+                    "[name='user[first_name]']", timeout=12000)
+                return True
+            except PWTimeout:
+                continue
+        return False
+
     async def register(self, participant: dict) -> Outcome:
         """Create the participant account on the course platform."""
         p = participant
-        await self.goto(SIGN_UP)
+        # The Cloudflare verdict is drawn per connection: keep navigating
+        # (each goto re-rolls) until the sign-up form actually renders.
+        # The site's own entry point: open the link, and when the
+        # sign-in page comes up click its "Create account" button.
+        rendered = await self._open_create_account()
+        if not rendered:
+            for _ in range(3):
+                await self.goto(SIGN_UP)
+                try:
+                    await self.page.wait_for_selector(
+                        "[name='user[first_name]']", timeout=25000)
+                    rendered = True
+                    break
+                except PWTimeout:
+                    continue
+        if not rendered:
+            return Outcome(False, "sign-up form never rendered")
         # reCAPTCHA v3 must be loaded before the form is submitted, otherwise
         # the POST is silently rejected by the server.
         try:
@@ -382,10 +444,16 @@ class ThinkificDriver:
         # NOTE: the input ids literally contain brackets
         # ("user[first_name]"), so plain `#user[first_name]` parses as
         # id=user + attribute filter and never matches - use name=.
-        await self.page.fill("[name='user[first_name]']", p.get("first_name", ""))
-        await self.page.fill("[name='user[last_name]']", p.get("last_name", ""))
-        await self.page.fill("[name='user[email]']", p.get("email", ""))
-        await self.page.fill("[name='user[password]']", p.get("password", ""))
+        # typed keystrokes, not fill(): reCAPTCHA's behavioural analysis
+        # flags values set without keyboard events
+        await self.page.type("[name='user[first_name]']",
+                            p.get("first_name", ""), delay=25)
+        await self.page.type("[name='user[last_name]']",
+                            p.get("last_name", ""), delay=25)
+        await self.page.type("[name='user[email]']",
+                            p.get("email", ""), delay=25)
+        await self.page.type("[name='user[password]']",
+                            p.get("password", ""), delay=25)
         terms = self.page.locator("[name='user[terms]'][type='checkbox']").first
         if await terms.count() and not await terms.is_checked():
             await terms.check(timeout=5000)
@@ -395,7 +463,7 @@ class ThinkificDriver:
                 await honey.fill("")
             except Exception:
                 pass
-        await self.page.wait_for_timeout(1200)
+        await asyncio.sleep(1200/1000)
         btn = self.page.locator("button.g-recaptcha").first
         if not await btn.count():
             btn = self.page.locator("button[type='submit']:visible").first
@@ -405,7 +473,7 @@ class ThinkificDriver:
                                          timeout=20000)
         except PWTimeout:
             pass
-        await self.page.wait_for_timeout(1500)
+        await asyncio.sleep(1500/1000)
         body = await self.body_text()
         if "MY DASHBOARD" in body.upper() or "/collections" in self.page.url:
             return Outcome(True, f"registered {p.get('email')}",
@@ -429,7 +497,7 @@ class ThinkificDriver:
             pass
         await self.page.fill("[name='user[email]']", p.get("email", ""))
         await self.page.fill("[name='user[password]']", p.get("password", ""))
-        await self.page.wait_for_timeout(800)
+        await asyncio.sleep(800/1000)
         btn = self.page.locator("button.g-recaptcha").first
         if not await btn.count():
             btn = self.page.locator("button[type='submit']:visible").first
@@ -439,7 +507,7 @@ class ThinkificDriver:
                                          timeout=20000)
         except PWTimeout:
             pass
-        await self.page.wait_for_timeout(1500)
+        await asyncio.sleep(1500/1000)
         body = await self.body_text()
         if "MY DASHBOARD" in body.upper() or "SIGN OUT" in body.upper():
             return Outcome(True, f"signed in {p.get('email')}",
@@ -474,7 +542,7 @@ class ThinkificDriver:
         """Enrol into the free course and land on the player."""
         for attempt in range(3):
             await self.goto(PUBLIC_COURSE)
-            await self.page.wait_for_timeout(800)
+            await asyncio.sleep(800/1000)
             cta = self.page.locator(f"a[href*='{ENROL_PATH}']").first
             if await cta.count():
                 try:
@@ -490,7 +558,7 @@ class ThinkificDriver:
                         await link.click(timeout=10000)
                     except Exception:
                         pass
-            await self.page.wait_for_timeout(2500)
+            await asyncio.sleep(2500/1000)
             target = await self._newest_page()
             if "/order" in (target.url or ""):
                 await self._finish_order(target)
@@ -506,7 +574,7 @@ class ThinkificDriver:
                     await self._pass_challenge(target)
                 else:
                     await self._pass_challenge()
-            await target.wait_for_timeout(1200)
+            await asyncio.sleep(1200/1000)
             # the Ember player renders its curriculum asynchronously -
             # counting anchors immediately reads zero
             try:
@@ -534,7 +602,7 @@ class ThinkificDriver:
         """
         try:
             await self.goto(f"{PLATFORM}/courses")
-            await self.page.wait_for_timeout(800)
+            await asyncio.sleep(800/1000)
             search = self.page.locator(
                 "input[type='search'], input[name*='search' i], "
                 "input[placeholder*='search' i]").first
@@ -551,7 +619,7 @@ class ThinkificDriver:
                         await search.press("Enter")
                 else:
                     await search.press("Enter")
-                await self.page.wait_for_timeout(2500)
+                await asyncio.sleep(2500/1000)
             res = self.page.locator("a").filter(
                 has_text=re.compile(r"youth\s*empowered", re.I)).first
             if await res.count():
@@ -559,7 +627,7 @@ class ThinkificDriver:
                     await res.click(timeout=10000)
                 except Exception:
                     pass
-                await self.page.wait_for_timeout(2500)
+                await asyncio.sleep(2500/1000)
             target = await self._newest_page()
             cta = target.locator(f"a[href*='{ENROL_PATH}']").first
             if await cta.count():
@@ -567,7 +635,7 @@ class ThinkificDriver:
                     await cta.click(timeout=10000)
                 except Exception:
                     pass
-                await target.wait_for_timeout(2000)
+                await asyncio.sleep(2000/1000)
                 if "/order" in (target.url or ""):
                     await self._finish_order(target)
             if "/courses/take/" not in (target.url or ""):
@@ -595,7 +663,7 @@ class ThinkificDriver:
                 await btn.click(timeout=6000)
             except Exception:
                 break
-            await page.wait_for_timeout(2500)
+            await asyncio.sleep(2500/1000)
             if "/courses/take/" in (page.url or ""):
                 return
 
@@ -606,7 +674,7 @@ class ThinkificDriver:
         """Read the ordered curriculum (chapters + lessons) from the player."""
         if reload:
             await self.goto(PLAYER)
-            await self.page.wait_for_timeout(1200)
+            await asyncio.sleep(1200/1000)
         try:
             await self.page.wait_for_function(
                 """() => document.querySelectorAll(
@@ -689,12 +757,33 @@ class ThinkificDriver:
         if await self.has_prereq_gate():
             return Outcome(False, "prerequisite gate", {"gated": True})
         if item.kind == "lesson":
-            return await self._complete_video(item)
-        if item.kind == "survey":
-            return await self._complete_survey(item, participant)
-        if item.kind == "quiz":
-            return await self._complete_quiz(item)
-        return await self._complete_plain(item)
+            out = await self._complete_video(item)
+        elif item.kind == "survey":
+            out = await self._complete_survey(item, participant)
+        elif item.kind == "quiz":
+            out = await self._complete_quiz(item)
+        else:
+            # PDFs and text pages: the human flow just continues past
+            # them - click "mark complete" if a control exists, else
+            # viewing is the completion (pass-through), never a failure.
+            out = await self._complete_plain(item, passthrough=True)
+        if out.ok and item.kind != "survey":
+            # completed items expose MARK INCOMPLETE / CONTINUE; pressing
+            # CONTINUE walks the player on exactly like a human
+            await self._click_continue()
+        return out
+
+    async def _click_continue(self) -> None:
+        """Best-effort CONTINUE press after an item completes."""
+        for label in ("Continue", "Complete & Continue", "Next"):
+            try:
+                btn = self.page.locator("button, a[role='button']").filter(
+                    has_text=re.compile(label, re.I)).first
+                if await btn.count():
+                    await btn.click(timeout=5000)
+                    return
+            except Exception:
+                continue
 
     # -- video ----------------------------------------------------------
     async def _video_frame(self):
@@ -722,7 +811,21 @@ class ThinkificDriver:
                 state = {}
             if state.get("ok") and state.get("duration"):
                 break
-            await self.page.wait_for_timeout(300)
+            await asyncio.sleep(300/1000)
+        if not (state.get("ok") and state.get("duration")):
+            # worker pages can land before the player iframe attaches:
+            # one full reload usually fixes it
+            await self.goto(item.url)
+            await self.wait_content(timeout=20000)
+            frame = await self._video_frame()
+            for _ in range(20):
+                try:
+                    state = await frame.evaluate(VIDEO_STATE_JS)
+                except Exception:
+                    state = {}
+                if state.get("ok") and state.get("duration"):
+                    break
+                await asyncio.sleep(300/1000)
         if not (state.get("ok") and state.get("duration")):
             return Outcome(False, "video metadata unavailable", {"state": state})
         try:
@@ -753,11 +856,12 @@ class ThinkificDriver:
         while time.time() < deadline:
             if await self.is_completed():
                 return True
-            await self.page.wait_for_timeout(400)
+            await asyncio.sleep(400/1000)
         return False
 
     # -- plain (text / pdf) --------------------------------------------
-    async def _complete_plain(self, item: LessonItem) -> Outcome:
+    async def _complete_plain(self, item: LessonItem,
+                              passthrough: bool = False) -> Outcome:
         try:
             label = await self.page.evaluate(MARK_COMPLETE_JS) or ""
         except Exception:
@@ -774,6 +878,9 @@ class ThinkificDriver:
                 return Outcome(True, f"marked complete via '{label}'")
         if await self.is_completed():
             return Outcome(True, "already complete")
+        if passthrough:
+            return Outcome(True, "viewed; pass-through (no control needed)",
+                           {"buttons": await self._buttons()})
         return Outcome(False, "no completion control found",
                        {"buttons": await self._buttons()})
 
@@ -798,18 +905,18 @@ class ThinkificDriver:
             advanced = False
             for label in ("Submit", "Confirm", "Check", "Next", "Finish"):
                 btn = self.page.locator("button").filter(
-                    has_text=re.compile(rf"^{label}$", re.I)).first
+                    has_text=re.compile(label, re.I)).first
                 if not await btn.count():
                     continue
                 try:
                     if await btn.is_disabled():
-                        await self.page.wait_for_timeout(400)
+                        await asyncio.sleep(400/1000)
                     await btn.click(timeout=8000)
                     advanced = True
                 except Exception:
                     continue
                 break
-            await self.page.wait_for_timeout(900)
+            await asyncio.sleep(900/1000)
             if await self.is_completed():
                 return Outcome(True, f"quiz answered ({picked})",
                                {"choice": picked})
@@ -866,53 +973,116 @@ class ThinkificDriver:
         return "none"
 
     # -- survey ---------------------------------------------------------
+    async def _survey_target(self):
+        """Locate the rendered survey widget.
+
+        The Ember survey renders asynchronously and - on some pages -
+        inside a nested frame. Poll the main document and every frame
+        for up to ~30 s and return (frame, state).
+        """
+        state: dict = {}
+        for _ in range(30):
+            state = await self.page.evaluate(SURVEY_STATE_JS)
+            if state and (state.get("choices") or state.get("hasTextarea")
+                         or state.get("selects") or state.get("hasInput")):
+                return self.page.main_frame, state
+            for frame in self.page.frames:
+                if frame == self.page.main_frame:
+                    continue
+                try:
+                    st = await frame.evaluate(SURVEY_STATE_JS)
+                except Exception:
+                    continue
+                if st and (st.get("choices") or st.get("hasTextarea")
+                           or st.get("selects") or st.get("hasInput")):
+                    return frame, st
+            await asyncio.sleep(1000/1000)
+        return self.page.main_frame, state
+
     async def _complete_survey(self, item: LessonItem,
                                participant: dict) -> Outcome:
         answers = self._answers(participant)
-        answered = 0
-        state = None
-        # the Ember survey widget renders asynchronously; poll for it
-        for _ in range(12):
-            state = await self.page.evaluate(SURVEY_STATE_JS)
-            if state and (state.get("choices") or state.get("hasTextarea")):
-                break
-            await self.page.wait_for_timeout(1000)
+        self._last_confirm_err = ""
+        frame, state = await self._survey_target()
         if not state or (not state.get("choices")
-                         and not state.get("hasTextarea")):
+                         and not state.get("hasTextarea")
+                         and not state.get("selects")
+                         and not state.get("hasInput")):
             return Outcome(False, "survey widget never rendered")
+        answered = 0
+        steps: list[str] = []
+        last_prompt = ""
+        repeats = 0
         for _ in range(20):
-            state = await self.page.evaluate(SURVEY_STATE_JS)
-            if not state or (not state.get("choices")
-                             and not state.get("hasTextarea")):
-                break
             prompt = state.get("text", "")
-            if state.get("hasTextarea"):
+            if state.get("selects"):
+                # location/state dropdowns: any Nigerian state answers
+                await self._answer_select(frame, state["selects"])
+            elif state.get("hasTextarea") or state.get("hasInput"):
                 value = self._text_answer(prompt, answers)
-                ta = self.page.locator(
-                    ".course-player__survey textarea, "
-                    ".course-player__content textarea").first
+                ta = (frame.locator("textarea").first
+                      if state.get("hasTextarea")
+                      else frame.locator(
+                          'input[type="text"], input[type="tel"], '
+                          'input:not([type])').first)
                 try:
-                    await ta.fill(value)
+                    await ta.click(timeout=3000)
                 except Exception:
-                    break
-                detail = f"text: {value}"
+                    # covered or scrolling container: focus it directly
+                    try:
+                        await ta.evaluate("el => el.focus()")
+                    except Exception:
+                        pass
+                try:
+                    await ta.fill(value, timeout=5000)
+                except Exception:
+                    # last resort: set the value and fire Ember's input
+                    # listener by hand so Confirm enables
+                    await ta.evaluate(
+                        "(el, v) => { el.value = v; }", value)
+                await ta.dispatch_event("input")
+                await asyncio.sleep(400/1000)
             else:
-                choice = self._survey_choice(state.get("choices") or [],
-                                             prompt, answers)
+                choices = state.get("choices") or []
+                choice = self._survey_choice(choices, prompt, answers)
                 if choice is None:
-                    break
-                radios = self.page.locator('[role="radio"]')
+                    # unknown question: answer cyclically - a wrong
+                    # answer sticks and reveals the right one on retry
+                    choice = (choices[repeats % len(choices)]
+                              if choices else None)
+                    if choice is None:
+                        break
+                # a wrong answer sticks on the same question and the
+                # survey reveals the right one - adapt and re-answer
+                if repeats:
+                    checked = [c for c in choices if c.get("checked")]
+                    choice = (checked[0] if checked
+                              else choices[(choice["idx"] + repeats)
+                                          % len(choices)])
                 try:
-                    await radios.nth(choice["idx"]).click(timeout=8000)
+                    await frame.locator('[role="radio"]').nth(
+                        choice["idx"]).click(timeout=8000)
                 except Exception:
                     break
-                detail = f"{choice.get('letter')}: {choice.get('text')}"
-            if not await self._confirm():
+            confirmed = await self._confirm(frame)
+            kind = ("sel" if state.get("selects")
+                    else "ta" if state.get("hasTextarea") else "radio")
+            steps.append(kind + f"#confirm={'ok' if confirmed else 'fail'}")
+            if not confirmed:
                 break
             answered += 1
-            await self.page.wait_for_timeout(700)
+            await asyncio.sleep(350/1000)
             if await self.is_completed():
                 return Outcome(True, f"survey answered ({answered} questions)")
+            state = await frame.evaluate(SURVEY_STATE_JS)
+            if not state or (not state.get("choices")
+                             and not state.get("hasTextarea")
+                             and not state.get("selects")
+                             and not state.get("hasInput")):
+                break
+            next_prompt = state.get("text", "")
+            repeats = repeats + 1 if next_prompt == last_prompt else 0
+            last_prompt = next_prompt
         if await self.is_completed():
             return Outcome(True, f"survey answered ({answered} questions)")
         # The survey widget may simply vanish once finished (no explicit
@@ -924,21 +1094,71 @@ class ThinkificDriver:
             return Outcome(True,
                            f"survey answered ({answered} questions), "
                            f"widget cleared")
-        return Outcome(False, f"survey stalled after {answered} questions",
-                       {"answered": answered})
+        btns: list[str] = []
+        try:
+            btns = await frame.evaluate(
+                "() => Array.from(document.querySelectorAll('button'))"
+                ".map(b => (b.innerText || '').trim()).slice(0, 8)")
+        except Exception:
+            pass
+        return Outcome(False,
+                       f"survey stalled after {answered} questions "
+                       f"({self._last_confirm_err or 'no progress'}) "
+                       f"steps={steps[:6]} buttons={btns} "
+                       f"url={(frame.url or '')[:90]}",
+                       {"answered": answered, "steps": steps})
 
-    async def _confirm(self) -> bool:
+    async def _answer_select(self, frame, selects: list) -> str:
+        """Answer location/state dropdowns with any Nigerian state."""
+        chosen = ""
+        for sel in selects:
+            loc = frame.locator("select").nth(sel.get("idx", 0))
+            for name in NIGERIAN_STATES:
+                try:
+                    await loc.select_option(label=name)
+                    chosen = name
+                    break
+                except Exception:
+                    continue
+            if not chosen:
+                try:
+                    await loc.select_option(index=0)
+                    opts = sel.get("options") or []
+                    chosen = opts[0] if opts else ""
+                except Exception:
+                    pass
+        return chosen
+
+    async def _confirm(self, frame=None) -> bool:
+        frame = frame or self.page.main_frame
         for label in ("Confirm", "Submit", "Next", "Continue", "Save"):
-            btn = self.page.locator("button").filter(
-                has_text=re.compile(rf"^{label}$", re.I)).first
+            # substring match: the rendered label carries trailing
+            # whitespace, so anchored ^label$ never matches
+            btn = frame.locator("button").filter(
+                has_text=re.compile(label, re.I)).first
             if not await btn.count():
+                self._last_confirm_err = self._last_confirm_err or \
+                    f"{label}: not found"
                 continue
+            for _ in range(8):
+                try:
+                    if not await btn.is_disabled():
+                        break
+                except Exception:
+                    break
+                await asyncio.sleep(400/1000)
             try:
-                if await btn.is_disabled():
-                    await self.page.wait_for_timeout(400)
-                await btn.click(timeout=8000)
+                await btn.click(timeout=6000)
                 return True
             except Exception:
+                # a stubbornly disabled button still answers a dispatched
+                # click from Ember's own listeners
+                try:
+                    await btn.dispatch_event("click")
+                    return True
+                except Exception as exc:
+                    self._last_confirm_err = \
+                        self._last_confirm_err or f"{label}: {str(exc)[:90]}"
                 continue
         return False
 
@@ -954,6 +1174,11 @@ class ThinkificDriver:
 
     def _text_answer(self, prompt: str, answers: dict) -> str:
         p = prompt.lower()
+        if ("state" in p or "location" in p or "live" in p
+                or "region" in p):
+            # any Nigerian state answers the location question
+            seed = sum(ord(ch) for ch in str(answers.get("email", "")))
+            return NIGERIAN_STATES[seed % len(NIGERIAN_STATES)]
         if "phone" in p or "number" in p:
             return answers.get("phone", "")
         if "referral" in p or "hear about" in p:
@@ -985,9 +1210,20 @@ class ThinkificDriver:
             if hit:
                 return hit
         if "age" in p:
-            hit = by_text(r"\b22\s*[-–]\s*35\b")
+            hit = by_text(r"\b22\s*[-â€“]\s*35\b")
             if hit:
                 return hit
+            # the options may bracket our range (17-24 / 25-35 / Above
+            # 35): answer with the choice that overlaps 22-35 most
+            best = None
+            for c in choices:
+                nums = re.findall(r"\d+", c.get("text", ""))
+                if len(nums) >= 2:
+                    overlap = min(int(nums[1]), 35) - max(int(nums[0]), 22)
+                    if overlap > 0 and (best is None or overlap > best[0]):
+                        best = (overlap, c)
+            if best is not None:
+                return best[1]
         if "student" in p:
             if str(answers.get("student")).lower() == "yes":
                 hit = by_text(r"^\s*yes\s*$", exact=True)
@@ -1027,19 +1263,50 @@ class ThinkificDriver:
             await link.click(timeout=10000)
         except Exception as exc:
             return Outcome(False, f"certificate button click failed: {exc}")
-        await self.page.wait_for_timeout(3000)
+        await asyncio.sleep(3000/1000)
         pages = self.page.context.pages
         target = pages[-1] if len(pages) > before else self.page
         try:
             await target.wait_for_load_state("domcontentloaded", timeout=20000)
         except Exception:
             pass
-        await target.wait_for_timeout(1500)
-        shot, meta = await self._best_certificate(target)
-        if shot is None:
-            return Outcome(False, "no certificate-sized element found",
+        await asyncio.sleep(1500/1000)
+        # The certificate renders on its own page (embedded PDF / card).
+        # Wait until it is visible, then simply shoot the page.
+        ready = False
+        for _ in range(12):
+            try:
+                body = ((await target.inner_text("body")) or "").lower()
+            except Exception:
+                body = ""
+            has_media = False
+            try:
+                has_media = bool(await target.evaluate("""() => !!(
+                    document.querySelector(
+                      'iframe[src*="pdf" i], object[data], embed, canvas,'
+                    + ' img[src*="certificate" i]'))"""))
+            except Exception:
+                pass
+            if "certificate" in body or has_media:
+                ready = True
+                break
+            await asyncio.sleep(1000/1000)
+        if not ready:
+            return Outcome(False, "certificate never rendered on page",
                            {"url": target.url})
-        return Outcome(True, "certificate captured", {"_image": shot, **meta})
+        try:
+            shot = await target.screenshot(full_page=False)
+        except Exception as exc:
+            return Outcome(False, f"page screenshot failed: {exc}")
+        vw, vh = 1366, 900
+        try:
+            size = target.viewport_size or {}
+            vw, vh = size.get("width", vw), size.get("height", vh)
+        except Exception:
+            pass
+        return Outcome(True, "certificate page captured",
+                       {"_image": shot, "width": vw, "height": vh,
+                        "selector": "page-viewport", "url": target.url})
 
     async def _best_certificate(self, page: Page):
         """Pick a genuinely large, certificate-shaped element and shoot it."""

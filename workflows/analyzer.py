@@ -109,11 +109,31 @@ def diagnose(trace: list[dict], baseline: list[dict] | None,
     return report
 
 
-def ai_assist(report: dict) -> str:
-    """Optional hook for a local AI model to analyse the report.
+def ai_assist(report: dict, brain_cfg: dict | None = None) -> str:
+    """Plain-language diagnosis: local LLM brain first, heuristic fallback.
 
-    Heuristic implementation for now; swap in a local LLM call later.
+    The brain (automation.brain, Ollama on localhost) understands the
+    course domain - onboarding, prerequisite gating, the certificate
+    button that only appears after everything is complete - and
+    explains traces in one short paragraph. Without Ollama the
+    heuristic below still ships a useful note.
     """
+    cfg = brain_cfg if brain_cfg is not None else {}
+    if cfg.get("enabled", True):
+        try:
+            from automation import brain
+            route = brain.resolve(cfg)
+            if route:
+                prompt = ("Session trace:\n"
+                          + json.dumps(report, default=str)[:2400])
+                answer = brain.ask(prompt, url=route["url"],
+                                   model=route["model"],
+                                   api_key=route["api_key"],
+                                   openai_style=route["openai_style"])
+                if answer:
+                    return "Brain: " + answer
+        except Exception:
+            pass
     parts = []
     if report["failed"]:
         parts.append("Failed steps: " + ", ".join(report["failed"]) + ".")

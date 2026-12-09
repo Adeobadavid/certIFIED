@@ -137,6 +137,34 @@ def create_app() -> Flask:
         baseline = db.load_baseline("course") or analyzer.load_baseline_file()
         return jsonify(baseline or {"stages": [], "notes": ""})
 
+    @app.post("/api/brain")
+    def api_brain():
+        """Ask the local LLM brain anything about the workflow."""
+        body = request.get_json(silent=True) or {}
+        question = str(body.get("question") or "")
+        if not question:
+            return jsonify({"ok": False, "answer": "no question given"})
+        latest = db.query(
+            "SELECT session_id, stage_trace FROM sessions "
+            "ORDER BY rowid DESC LIMIT 1")
+        context = json.dumps(latest, default=str)[:2000] if latest else "{}"
+        try:
+            from automation import brain
+            route = brain.resolve(config.get("brain"))
+            if not route:
+                return jsonify({"ok": False,
+                                "answer": "no brain route: set NVIDIA_API_KEY "
+                                          "or start Ollama"})
+            answer = brain.ask(f"{question}\n\nLatest session context:\n"
+                              f"{context}",
+                              url=route["url"], model=route["model"],
+                              api_key=route["api_key"],
+                              openai_style=route["openai_style"])
+            return jsonify({"ok": True, "answer": answer})
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False,
+                           "answer": f"brain unavailable: {exc}"})
+
     @app.get("/api/config")
     def api_get_config():
         return jsonify(config)
