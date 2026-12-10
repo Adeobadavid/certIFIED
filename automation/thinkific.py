@@ -8,7 +8,7 @@ browser-UI automation through Playwright:
 * read the curriculum (chapter -> lesson order) out of the player DOM
 * complete a lesson: fast-forward the video, answer quizzes, answer the
   one-question-at-a-time surveys, mark text/PDF lessons complete
-* click ``GET YOUR CERTIFICATE`` and snapshot the certificate element
+* verify and snapshot the certificate the participant opens
 
 No private API is called and the certificate PDF is never downloaded - the
 certificate is captured as a PNG screenshot of the rendered element.
@@ -22,6 +22,8 @@ import time
 from dataclasses import dataclass, field
 
 from playwright.async_api import Page, TimeoutError as PWTimeout
+
+from .certificate import VERIFIED_ARTWORK, is_issuer_record
 
 PLATFORM = "https://course.msmehub.org"
 COURSE_SLUG = "YEP"
@@ -181,7 +183,17 @@ PAGE_STATE_JS = """
     confirm_label: label(/confirm|submit|next|finish|skip/i),
     completed: /survey completed|quiz completed|lesson completed|certificate of|mark\\s+incomplete/i.test(body),
     gated: /prerequisite\\(s\\)? have not yet been completed/i.test(body),
-    certificate_cta: /get\\s*your\\s*certificate/i.test(body),
+    manual_finish: /\\/courses\\/take\\//i.test(location.pathname) && (
+      /\\/completion\\/?$/i.test(location.pathname)
+      || Array.from(root.querySelectorAll('h1, h2, h3, h4, [role="heading"]'))
+        .some(h => /^let['’]?s hear from you[.!?]?$/i.test((h.innerText || '').trim()))
+      || (/congratulations/i.test(root.innerText)
+        && /completed the course/i.test(root.innerText))
+      || Array.from(document.querySelectorAll('button, a[href], [role="button"]'))
+        .some(control => /^get your certificate$/i.test((control.innerText || '').trim())
+          && control.getClientRects().length
+          && getComputedStyle(control).visibility === 'visible')
+    ),
   };
 }
 """
@@ -287,21 +299,6 @@ MARK_COMPLETE_JS = """
 }
 """
 
-# The "GET YOUR CERTIFICATE" control lives in the player left panel.
-CERT_CTA_JS = """
-() => {
-  const nodes = Array.from(document.querySelectorAll('a, button, [role="button"]'));
-  for (const n of nodes) {
-    const t = ((n.innerText || n.textContent || '') + '').trim();
-    if (/get\\s*your\\s*certificate/i.test(t)) {
-      return {text: t, tag: n.tagName, href: n.getAttribute('href') || ''};
-    }
-  }
-  return null;
-}
-"""
-
-
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
@@ -337,6 +334,11 @@ class LessonItem:
     dom_index: int = -1
     platform_completed: bool = False
 
+    @property
+    def is_final_survey(self) -> bool:
+        return self.kind == "survey" and re.search(
+            r"\blet['’]?s hear from you\b", self.title, re.I) is not None
+
 
 @dataclass
 class Outcome:
@@ -355,7 +357,6 @@ class ThinkificDriver:
         self.timeout_ms = timeout_ms
         self.log = log or (lambda *a, **k: None)
         self._solve_captcha = solve_captcha
-        self._completion_tried = False
         self.db = db
         # wrong answers remembered from earlier loops: question -> the
         # answer the platform revealed as correct
@@ -399,7 +400,9 @@ class ThinkificDriver:
             return False
         return ("verify you are human" in body
                 or "security verification" in body
-                or "just a moment" in body)
+                or "just a moment" in body
+                or "incompatible browser extension" in body
+                or "performing security verification" in body)
 
     async def _pass_challenge(self, page: Page | None = None,
                               max_rounds: int = 8) -> None:
@@ -419,7 +422,7 @@ class ThinkificDriver:
                 # human watching the visible window can click through
                 await asyncio.sleep(10000/1000)
                 continue
-            if rnd == 2 and self._solve_captcha is not None:
+            if rnd in (2, 3) and self._solve_captcha is not None:
                 # SeleniumBase CDP solves the managed challenge directly -
                 # no cookie reroll needed
                 try:
@@ -430,6 +433,7 @@ class ThinkificDriver:
                 if not await self._is_challenged(page):
                     return
                 continue
+            # reroll the verdict: fresh cookies + reload draws a new one
             try:
                 await page.context.clear_cookies()
             except Exception:
@@ -439,6 +443,21 @@ class ThinkificDriver:
                                   timeout=self.timeout_ms)
             except Exception:
                 return
+            # click the widget box if it rendered while we waited
+            for frame in page.frames:
+                try:
+                    el = await frame.frame_element()
+                    box = await el.bounding_box()
+                except Exception:
+                    continue
+                if (box and 100 < box["width"] < 500
+                        and 40 < box["height"] < 120):
+                    try:
+                        await page.mouse.click(box["x"] + 24,
+                                               box["y"] + box["height"] / 2)
+                    except Exception:
+                        pass
+                    break
             await asyncio.sleep(10000/1000)
         if not await self._is_challenged(page):
             return
@@ -924,6 +943,10 @@ class ThinkificDriver:
             # already standing on this item (e.g. resumed after relogin):
             # no navigation wait at all
             pass
+        state = await self.page.evaluate(PAGE_STATE_JS)
+        if item.is_final_survey or state.get("manual_finish"):
+            return Outcome(False, "Final course steps require manual input",
+                           {"handoff_required": True})
         # predictive memory: cache every visited page so later loops
         # read its structure instead of probing live
         if self.db is not None:
@@ -966,6 +989,8 @@ class ThinkificDriver:
     async def _click_continue(self) -> bool:
         """Press CONTINUE once, without clicking quiz NEXT by accident."""
         try:
+            if (await self.page.evaluate(PAGE_STATE_JS)).get("manual_finish"):
+                return False
             return bool(await self.page.evaluate("""() => {
                 const root = document.querySelector('.course-player__content')
                           || document.querySelector('main') || document;
@@ -1643,175 +1668,52 @@ class ThinkificDriver:
     # ------------------------------------------------------------------
     # certificate
     # ------------------------------------------------------------------
-    async def capture_certificate(self) -> Outcome:
-        """Click GET YOUR CERTIFICATE and snapshot the rendered certificate."""
-        if "/courses/take/" not in (self.page.url or ""):
-            await self.goto(PLAYER)
-            await self.wait_content(timeout=25000)
-        cta = await self.page.evaluate(CERT_CTA_JS)
-        if not cta and not self._completion_tried:
-            # the button lives on the course completion page - visit it
-            # once, never again in the same session
-            self._completion_tried = True
-            await self.goto(COMPLETION)
-            await asyncio.sleep(1500/1000)
-            cta = await self.page.evaluate(CERT_CTA_JS)
-        if not cta:
-            body = await self.body_text()
-            return Outcome(False, "GET YOUR CERTIFICATE not found",
-                           {"body_head": body[:300]})
-        before = len(self.page.context.pages)
-        # DOM-level click: no actionability wait
-        try:
-            clicked = await self.page.evaluate("""() => {
-                const els = Array.from(document.querySelectorAll(
-                    'a, button, [role="button"]'));
-                const b = els.find(x => /get\\s*your\\s*certificate/i.test(
-                    (x.innerText || x.textContent || '')));
-                if (b) { b.click(); return true; }
-                return false;
-            }""")
-            if not clicked:
-                link = self.page.locator(
-                    "a, button, [role='button']").filter(
-                    has_text=re.compile(r"get\s*your\s*certificate",
-                                        re.I)).first
-                await link.click(timeout=5000)
-        except Exception as exc:
-            return Outcome(False, f"certificate button click failed: {exc}")
-        await asyncio.sleep(1200/1000)
-        pages = self.page.context.pages
-        target = pages[-1] if len(pages) > before else self.page
-        try:
-            await target.wait_for_load_state("domcontentloaded", timeout=8000)
-        except Exception:
-            pass
-        await asyncio.sleep(600/1000)
-        # The certificate renders on its own page (embedded PDF / card).
-        # Wait until it is visible, then simply shoot the page.
-        ready = False
-        for _ in range(6):
-            try:
-                body = ((await target.inner_text("body")) or "").lower()
-            except Exception:
-                body = ""
-            has_media = False
-            try:
-                has_media = bool(await target.evaluate("""() => !!(
-                    document.querySelector(
-                      'iframe[src*="pdf" i], object[data], embed, canvas,'
-                    + ' img[src*="certificate" i]'))"""))
-            except Exception:
-                pass
-            if "certificate" in body or has_media:
-                ready = True
-                break
-            await asyncio.sleep(500/1000)
-        if not ready:
-            return Outcome(False, "certificate never rendered on page",
-                           {"url": target.url})
-        try:
-            shot, details = await self._best_certificate(target)
-            if shot is None:
-                shot = await target.screenshot(full_page=False)
-                details = {"selector": "page-viewport",
-                           "width": target.viewport_size.get("width", 1366)
-                           if target.viewport_size else 1366,
-                           "height": target.viewport_size.get("height", 900)
-                           if target.viewport_size else 900}
-        except Exception as exc:
-            return Outcome(False, f"page screenshot failed: {exc}")
-        vw, vh = 1366, 900
-        try:
-            vw = int(details.get("width") or vw)
-            vh = int(details.get("height") or vh)
-        except Exception:
-            pass
-        return Outcome(True, "certificate page captured",
-                       {"_image": shot, "width": vw, "height": vh,
-                        "selector": details.get("selector", "page-viewport"),
-                        "url": target.url})
+    async def capture_certificate(self, recipient: str) -> Outcome:
+        """Inspect issuer pages already open in this browser context."""
+        if not recipient.strip():
+            return Outcome(False, "Certificate verification requires a recipient")
+        result = Outcome(False, "Waiting for an issuer certificate page")
+        for page in reversed(self.page.context.pages):
+            if is_issuer_record(page.url, PLATFORM):
+                result = await self._capture_issuer_record(page, recipient)
+                if result.ok:
+                    break
+        return result
 
-    async def _best_certificate(self, page: Page):
-        """Pick a genuinely large, certificate-shaped element and shoot it."""
-        candidates = []
-        for selector in ("img", "canvas", "[class*='certificate']",
-                         "[id*='certificate']", "iframe"):
-            try:
-                locs = page.locator(selector)
-                count = min(await locs.count(), 30)
-            except Exception:
+    async def _capture_issuer_record(self, page: Page, recipient: str) -> Outcome:
+        for _ in range(6):
+            if page.is_closed():
+                break
+            if not is_issuer_record(page.url, PLATFORM):
+                await asyncio.sleep(0.5)
                 continue
-            for i in range(count):
-                loc = locs.nth(i)
+            try:
+                handle = await page.evaluate_handle(
+                    VERIFIED_ARTWORK, {"issuer": PLATFORM, "recipient": recipient})
                 try:
-                    if not await loc.is_visible():
-                        continue
-                    tag = (await loc.evaluate("e => e.tagName") or "").upper()
-                    if tag in ("I", "SVG", "PATH", "USE", "SPAN", "A", "BUTTON"):
-                        continue
-                    box = await loc.bounding_box()
-                    if not box:
-                        continue
-                    w, h = box["width"], box["height"]
-                    if w < 400 or h < 250:
-                        continue
-                    semantic = bool(await loc.evaluate("""e => {
-                        const s = [e.getAttribute('src'), e.getAttribute('alt'),
-                                   e.className, e.id].filter(Boolean).join(' ');
-                        return /certificat/i.test(s);
-                    }"""))
-                    is_media = tag in ("IMG", "CANVAS", "IFRAME")
-                    if not semantic and not is_media:
-                        continue
-                    if not semantic and (w < 500 or h < 350):
-                        continue
-                    score = (2 if semantic else 1, w * h)
-                    candidates.append((score, selector, loc, w, h, tag))
-                except Exception:
-                    continue
-        if not candidates:
-            # Fallback: some certificate pages render a styled <div>
-            # instead of an image. Accept large landscape blocks.
-            found = await page.evaluate("""() => {
-                const out = [];
-                const els = document.querySelectorAll('div');
-                els.forEach((e, i) => {
-                    const r = e.getBoundingClientRect();
-                    const w = r.width, h = r.height;
-                    if (w < 500 || h < 300) return;
-                    const ar = w / h;
-                    if (ar < 0.5 || ar > 2.2) return;
-                    const s = [e.className, e.id].filter(Boolean).join(' ');
-                    out.push({i, w: Math.round(w), h: Math.round(h),
-                               sem: /certificat/i.test(s),
-                               area: Math.round(w * h)});
-                });
-                return out;
-            }""") or []
-            if found:
-                found.sort(key=lambda f: (f["sem"], f["area"]), reverse=True)
-                top = found[0]
-                loc = page.locator("div").nth(top["i"])
-                try:
-                    await loc.scroll_into_view_if_needed(timeout=5000)
-                    data = await loc.screenshot(timeout=25000)
-                    return data, {"selector": f"div#{top['i']}",
-                                  "width": top["w"], "height": top["h"],
-                                  "semantic": top["sem"]}
-                except Exception:
-                    return None, {}
-            return None, {}
-        candidates.sort(key=lambda c: c[0], reverse=True)
-        _, selector, loc, w, h, tag = candidates[0]
-        try:
-            await loc.scroll_into_view_if_needed(timeout=5000)
-        except Exception:
-            pass
-        try:
-            data = await loc.screenshot(timeout=25000)
-        except Exception:
-            return None, {}
-        return data, {"selector": f"{selector}[{tag}]", "width": int(w),
-                      "height": int(h),
-                      "semantic": selector.startswith(("[class", "[id"))}
+                    element = handle.as_element()
+                    if element is not None:
+                        box = await element.bounding_box()
+                        if box:
+                            tag = await element.evaluate("(el) => el.tagName")
+                            shot = await element.screenshot(timeout=5000)
+                            return Outcome(True, "Verified issuer certificate captured", {
+                                "_image": shot,
+                                "width": round(box["width"]),
+                                "height": round(box["height"]),
+                                "selector": tag,
+                                "verification": "issuer_record",
+                                "url": page.url,
+                            })
+                finally:
+                    await handle.dispose()
+            except PWTimeout:
+                break
+            except Exception as exc:
+                return Outcome(False, f"Could not inspect issuer certificate: {exc}")
+            await asyncio.sleep(0.5)
+        return Outcome(
+            False,
+            "Certificate could not be verified against the issuer record "
+            "(recipient, course, certificate ID, and rendered artwork)",
+        )

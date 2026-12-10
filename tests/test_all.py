@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -131,6 +132,33 @@ class TestDatabase(unittest.TestCase):
 
 
 class TestAnalyzer(unittest.TestCase):
+    def test_diagnose_uses_stages_from_file_baseline(self):
+        trace = [{"name": "certificate", "status": "failed"}]
+        stages = [{"name": "certificate"}, {"name": "finalize", "status": "ok"}]
+        with patch.object(analyzer, "load_baseline_file", return_value={"stages": stages}):
+            report = analyzer.diagnose(trace, None)
+        self.assertEqual(report["missing"], ["finalize"])
+
+    def test_learns_terminal_stage_outcomes_by_flow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "history.sqlite3")
+            db = Database(path)
+            failed = {"name": "certificate", "status": "failed"}
+            passed = {"name": "certificate", "status": "ok"}
+
+            self.assertEqual(analyzer.learn_from_trace([failed], db, "automatic"), "")
+            self.assertEqual(analyzer.learn_from_trace([failed], db, "handover"), "")
+            reopened = Database(path)
+            note = analyzer.learn_from_trace([failed], reopened, "automatic")
+            self.assertIn("2 of 2", note)
+            self.assertIn("failure streak is 2", note)
+
+            self.assertEqual(
+                analyzer.learn_from_trace([failed, passed], reopened, "automatic"), "")
+            note = analyzer.learn_from_trace([failed], reopened, "automatic")
+            self.assertIn("3 of 4", note)
+            self.assertIn("failure streak is 1", note)
+
     def test_compare_flags_missing_and_failed(self):
         trace = [
             {"name": "navigate", "status": "ok", "url": "https://a/"},

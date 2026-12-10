@@ -93,6 +93,15 @@ CREATE TABLE IF NOT EXISTS workflow_baseline (
     saved_at  TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS workflow_stage_history (
+    flow                 TEXT NOT NULL,
+    stage                TEXT NOT NULL,
+    runs                 INTEGER NOT NULL,
+    failures             INTEGER NOT NULL,
+    consecutive_failures INTEGER NOT NULL,
+    PRIMARY KEY (flow, stage)
+);
+
 CREATE TABLE IF NOT EXISTS answers_memory (
     question    TEXT PRIMARY KEY,
     answer      TEXT NOT NULL,
@@ -364,6 +373,26 @@ class Database:
         row = rows[0]
         row["stages"] = json.loads(row["stages"])
         return row
+
+    def record_workflow_outcomes(self, flow: str, outcomes: dict[str, str]) -> list[dict]:
+        """Update stage history with one terminal outcome per stage."""
+        with self.connect() as conn:
+            conn.executemany(
+                """INSERT INTO workflow_stage_history
+                       (flow, stage, runs, failures, consecutive_failures)
+                   VALUES (?, ?, 1, ?, ?)
+                   ON CONFLICT(flow, stage) DO UPDATE SET
+                       runs = runs + 1,
+                       failures = failures + excluded.failures,
+                       consecutive_failures = CASE WHEN excluded.failures = 1
+                           THEN consecutive_failures + 1 ELSE 0 END""",
+                [(flow, stage, int(status == "failed"), int(status == "failed"))
+                 for stage, status in outcomes.items() if status in {"ok", "failed"}],
+            )
+            rows = conn.execute(
+                "SELECT * FROM workflow_stage_history WHERE flow = ?", (flow,)
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # ------------------------------------------------------------------
     # stats

@@ -86,7 +86,7 @@ def diagnose(trace: list[dict], baseline: list[dict] | None,
         row = db.load_baseline(name)
         stored = (row or {}).get("stages")
     if not stored:
-        stored = load_baseline_file()
+        stored = (load_baseline_file() or {}).get("stages")
     # Only a fully successful run (finalize ok) defines the baseline;
     # re-save when the stored baseline came from an incomplete run or
     # from a different stage structure (workflow refactor).
@@ -107,6 +107,27 @@ def diagnose(trace: list[dict], baseline: list[dict] | None,
     report["baseline_saved_now"] = succeeded and (
         not stored_complete or stored_names != actual_names)
     return report
+
+
+def learn_from_trace(trace: list[dict], db, flow: str) -> str:
+    """Remember stage outcomes locally and surface the strongest recurring failure."""
+    outcomes = {stage["name"]: stage["status"] for stage in trace}
+    history = db.record_workflow_outcomes(flow, outcomes)
+    repeated = [
+        row for row in history
+        if outcomes.get(row["stage"]) == "failed" and row["failures"] >= 2
+    ]
+    if not repeated:
+        return ""
+    priority = max(repeated, key=lambda row: (
+        row["consecutive_failures"], row["failures"] / row["runs"], row["failures"]
+    ))
+    stage = priority["stage"]
+    return (
+        f"Review {stage} first. It failed in {priority['failures']} of "
+        f"{priority['runs']} observed runs in {flow} mode. "
+        f"Current failure streak is {priority['consecutive_failures']}."
+    )
 
 
 def ai_assist(report: dict, brain_cfg: dict | None = None) -> str:

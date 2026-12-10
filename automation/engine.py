@@ -312,7 +312,10 @@ class Engine:
                 sid, status=status, completed_at=Database.now(),
                 duration_seconds=duration,
                 last_error=(failed_stage or {}).get("detail"))
-            if status != "completed":
+            reached_handoff = any(
+                stage["name"] in {"handover", "awaiting_certificate", "certificate"}
+                for stage in trace)
+            if status != "completed" and not reached_handoff and not self._stop.is_set():
                 failures[sid] = failures.get(sid, 0) + 1
                 if failures[sid] <= 3:
                     retry_at[sid] = time.monotonic() + 90
@@ -323,11 +326,18 @@ class Engine:
                         f"Session {sid} requeued "
                         f"(attempt {failures[sid]}, retry in 90s)",
                         session_id=sid)
-            # workflow intelligence
-            report = analyzer.diagnose(trace, None, db=self.db)
-            note = await asyncio.to_thread(
-                analyzer.ai_assist, report, self.config.get("brain"))
-            self.db.log(f"Diagnosis [{sid}]: {note}", session_id=sid)
+            try:
+                flow = "handover" if wf.course.get("handover") else "automatic"
+                history_note = analyzer.learn_from_trace(trace, self.db, flow)
+                if history_note:
+                    self.db.log(f"Workflow history: {history_note}", session_id=sid)
+                report = analyzer.diagnose(trace, None, db=self.db)
+                note = await asyncio.to_thread(
+                    analyzer.ai_assist, report, self.config.get("brain"))
+                self.db.log(f"Diagnosis [{sid}]: {note}", session_id=sid)
+            except Exception as exc:  # noqa: BLE001
+                self.db.log(f"Workflow diagnosis unavailable: {exc}",
+                            level="WARNING", session_id=sid)
             if failed_stage:
                 self.db.record_error(
                     failed_stage["detail"], session_id=sid,
