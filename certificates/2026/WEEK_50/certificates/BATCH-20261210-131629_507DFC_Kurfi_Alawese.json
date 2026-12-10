@@ -1,0 +1,21 @@
+{
+  "session_id": "BATCH-20261210-131629-S001-507DFC",
+  "batch_id": "BATCH-20261210-131629",
+  "participant_name": "Kurfi Alawese",
+  "participant_email": "kurfi.alawese@icloud.com",
+  "date": "2026-12-10",
+  "time": "13:38:51",
+  "datetime": "2026-12-10T13:38:51",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261210-131629_507DFC_Kurfi_Alawese.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "25716943082f9209e1df02b0407feb544a0d5236fc2c29a86ad2d9ecefb47e64",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "IMG",
+    "verification": "issuer_record"
+  }
+}

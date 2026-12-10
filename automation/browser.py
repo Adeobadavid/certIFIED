@@ -170,6 +170,7 @@ class BrowserSession:
         self._owns_browser = False
         self.last_cloak_error = ""
         self._cdp_driver = None
+        self._watchdog: asyncio.Task | None = None
         self._playwright = None
         self.browser: Browser | None = None
         self.context: BrowserContext | None = None
@@ -186,8 +187,22 @@ class BrowserSession:
         """Stealthy Playwright Mode: SeleniumBase owns the browser,
         Playwright attaches over CDP (tools/SB_CDP_NOTES.md)."""
         from seleniumbase import cdp_driver
-        self._cdp_driver = await cdp_driver.start_async(
-            headless=self.headless)
+        # unbranded Chromium avoids Chrome-branding signals that stricter
+        # Cloudflare configs key on; headed mode renders the Turnstile
+        # widget so solve_captcha() can click it
+        # Unbranded Chromium: point browser_executable_path at SeleniumBase's
+        # own downloaded Chromium (auto-downloaded on first use), falling
+        # back to autodetect. Config kwargs carry the binary choice.
+        from seleniumbase.undetected.cdp_driver.config import Config
+        # SeleniumBase's auto-downloaded unbranded Chromium build
+        exe = os.path.join(
+            os.path.dirname(__import__("seleniumbase").__file__),
+            "drivers", "chromium_drivers", "chrome-win", "chrome.exe")
+        if not os.path.exists(exe):
+            exe = None
+        cfg = Config(headless=self.headless,
+                     browser_executable_path=exe or "AUTO")
+        self._cdp_driver = await cdp_driver.start_async(config=cfg)
         endpoint = self._cdp_driver.get_endpoint_url()
         self._playwright = await async_playwright().start()
         self.browser = await self._playwright.chromium.connect_over_cdp(
@@ -211,6 +226,23 @@ class BrowserSession:
                 await self.context.route("**/*", _route_block_heavy)
             except Exception:
                 pass
+        # watchdog: a dead browser (blocked/killed process) fails fast so
+        # the engine reopens instead of hanging on "Target ... closed"
+        self._watchdog = asyncio.create_task(self._watch_browser())
+
+    async def _watch_browser(self) -> None:
+        while self._cdp_driver is not None:
+            await asyncio.sleep(4)
+            try:
+                if self.browser is not None and not self.browser.is_connected():
+                    raise RuntimeError("CDP browser disconnected")
+                if self.page is not None:
+                    await self.page.evaluate("() => 1")
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                self.last_cloak_error = str(exc)[:120]
+                raise RuntimeError(f"browser lost: {exc}") from exc
 
     async def solve_captcha(self) -> bool:
         """Hand the captcha to SeleniumBase when one appears."""
@@ -300,6 +332,9 @@ class BrowserSession:
 
     async def stop(self) -> None:
         """Close this participant's context; keep the shared Chromium alive."""
+        if self._watchdog is not None:
+            self._watchdog.cancel()
+            self._watchdog = None
         if self._cdp_driver is not None:
             # close only OUR context, then detach Playwright; leave the
             # SeleniumBase-owned browser/driver for its own teardown

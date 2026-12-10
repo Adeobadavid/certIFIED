@@ -2,8 +2,22 @@
   "stages": [
     {
       "name": "register_or_login",
+      "status": "failed",
+      "detail": "sign-up form never rendered / sign in rejected",
+      "url": "https://course.msmehub.org/users/sign_up",
+      "observations": {}
+    },
+    {
+      "name": "register_or_login",
+      "status": "failed",
+      "detail": "sign-up form never rendered / sign in rejected",
+      "url": "https://course.msmehub.org/users/sign_up",
+      "observations": {}
+    },
+    {
+      "name": "register_or_login",
       "status": "ok",
-      "detail": "registered akanchukwu.offiong@zoho.com",
+      "detail": "registered kurfi.alawese@icloud.com",
       "url": "https://course.msmehub.org/collections",
       "observations": {
         "url": "https://course.msmehub.org/collections"
@@ -21,84 +35,36 @@
     },
     {
       "name": "complete_lessons",
-      "status": "failed",
-      "detail": "33/66 items in sequential chain mode",
-      "url": "https://course.msmehub.org/courses/take/YEP/lessons/71888908-introduction-to-time-management",
+      "status": "skipped",
+      "detail": "Final survey handed to the participant",
+      "url": "https://course.msmehub.org/courses/take/YEP/surveys/72020029-let-s-hear-from-you",
       "observations": {}
     },
     {
-      "name": "complete_lessons",
-      "status": "failed",
-      "detail": "56/66 items in sequential chain mode",
-      "url": "https://course.msmehub.org/courses/take/YEP/completion",
-      "observations": {}
-    },
-    {
-      "name": "complete_lessons",
-      "status": "failed",
-      "detail": "56/66 items in sequential chain mode",
-      "url": "https://course.msmehub.org/courses/take/YEP/completion",
-      "observations": {}
-    },
-    {
-      "name": "complete_lessons",
-      "status": "failed",
-      "detail": "56/66 items in sequential chain mode",
-      "url": "https://course.msmehub.org/courses/take/YEP/completion",
-      "observations": {}
-    },
-    {
-      "name": "assessments",
-      "status": "failed",
-      "detail": "0/10 quizzes completed",
-      "url": "https://course.msmehub.org/courses/take/YEP/completion",
-      "observations": {}
-    },
-    {
-      "name": "assessments",
-      "status": "failed",
-      "detail": "0/10 quizzes completed",
-      "url": "https://course.msmehub.org/courses/take/YEP/completion",
-      "observations": {}
-    },
-    {
-      "name": "assessments",
-      "status": "failed",
-      "detail": "0/10 quizzes completed",
-      "url": "https://course.msmehub.org/courses/take/YEP/completion",
-      "observations": {}
-    },
-    {
-      "name": "assessments",
-      "status": "failed",
-      "detail": "0/10 quizzes completed",
-      "url": "https://course.msmehub.org/courses/take/YEP/completion",
-      "observations": {}
-    },
-    {
-      "name": "surveys",
-      "status": "ok",
-      "detail": "2/2 surveys completed",
-      "url": "https://course.msmehub.org/courses/take/YEP/completion",
+      "name": "awaiting_certificate",
+      "status": "waiting",
+      "detail": "In the open course tab, finish Let's hear from you and use Complete & Continue if shown. Then open Get your certificate from the sidebar to save the verified certificate.",
+      "url": "https://course.msmehub.org/courses/take/YEP/surveys/72020029-let-s-hear-from-you",
       "observations": {}
     },
     {
       "name": "certificate",
       "status": "ok",
-      "detail": "certificate page captured",
-      "url": "https://course.msmehub.org/courses/take/YEP/completion",
+      "detail": "Verified issuer certificate captured",
+      "url": "https://course.msmehub.org/courses/take/YEP/quizzes/71890162-lesson-assessment",
       "observations": {
-        "width": 1366,
-        "height": 900,
-        "selector": "page-viewport",
-        "url": "https://course.msmehub.org/certificates/l7damcas6z"
+        "width": 928,
+        "height": 655,
+        "selector": "IMG",
+        "verification": "issuer_record",
+        "url": "https://course.msmehub.org/certificates/irv3dyduf8"
       }
     },
     {
       "name": "finalize",
       "status": "ok",
-      "detail": "evidence saved: C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261209-065909_9B8FF8_Akanchukwu_Offiong.png",
-      "url": "https://course.msmehub.org/courses/take/YEP/completion",
+      "detail": "evidence saved: C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261210-131629_507DFC_Kurfi_Alawese.png",
+      "url": "https://course.msmehub.org/courses/take/YEP/quizzes/71890162-lesson-assessment",
       "observations": {}
     }
   ],

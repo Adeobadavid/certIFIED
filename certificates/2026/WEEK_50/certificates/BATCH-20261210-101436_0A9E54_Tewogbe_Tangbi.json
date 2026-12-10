@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261210-101436-S001-0A9E54",
+  "batch_id": "BATCH-20261210-101436",
+  "participant_name": "Tewogbe Tangbi",
+  "participant_email": "tewogbe.tangbi@ymail.com",
+  "date": "2026-12-10",
+  "time": "10:24:52",
+  "datetime": "2026-12-10T10:24:52",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261210-101436_0A9E54_Tewogbe_Tangbi.png",
+  "image_width": 1351,
+  "image_height": 1035,
+  "sha256": "43f0ee36e68bf1147208cb19b7cbf5d05f4f63b1ccb05badd504337ef918998c",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "[class*='certificate'][MAIN]"
+  }
+}

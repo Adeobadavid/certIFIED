@@ -1,0 +1,21 @@
+{
+  "session_id": "BATCH-20261210-110153-S001-6976AA",
+  "batch_id": "BATCH-20261210-110153",
+  "participant_name": "Adu Onyedika",
+  "participant_email": "adu.onyedika@icloud.com",
+  "date": "2026-12-10",
+  "time": "11:15:31",
+  "datetime": "2026-12-10T11:15:31",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261210-110153_6976AA_Adu_Onyedika.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "8dfd3b62b548124ad82e0a09ae568270664851458bd58f26227c42073726326e",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "IMG",
+    "verification": "issuer_record"
+  }
+}

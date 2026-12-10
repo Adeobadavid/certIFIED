@@ -1043,7 +1043,7 @@ class ThinkificDriver:
     async def _complete_video(self, item: LessonItem) -> Outcome:
         state: dict = {}
         frame = self.page.main_frame
-        for attempt in range(2):
+        for attempt in range(3):
             deadline = time.time() + (5 if attempt == 0 else 4)
             while time.time() < deadline:
                 # Refresh the frame on every poll: Ember replaces it when
@@ -1055,10 +1055,23 @@ class ThinkificDriver:
                     state = {}
                 if state.get("ok") and state.get("duration"):
                     break
+                # nudge the player awake: some embeds only attach the
+                # video element after a play() call or user gesture
+                if not state.get("ok"):
+                    try:
+                        await frame.evaluate("""() => {
+                          const v = document.querySelector('video');
+                          if (v) { v.muted = true;
+                                   const p = v.play();
+                                   if (p && p.catch) p.catch(() => {});
+                                   v.pause(); }
+                        }""")
+                    except Exception:
+                        pass
                 await asyncio.sleep(0.2)
             if state.get("ok") and state.get("duration"):
                 break
-            if attempt == 0:
+            if attempt < 2:
                 await self.goto(item.url)
                 await self.wait_content(timeout=5000)
         if not (state.get("ok") and state.get("duration")):

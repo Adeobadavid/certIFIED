@@ -205,11 +205,24 @@ class Engine:
                         await asyncio.sleep(max(1.0, wake - time.monotonic()))
                         continue
                     break
-                # one session at a time on the single shared stealth
-                # browser - parallel browsers disabled (one-IP bursts
-                # trip Cloudflare rate limits)
-                await self._run_one(runnable[0], batch_id, retry_at,
-                                    failures)
+                # run up to `parallel` sessions concurrently, each on its
+                # OWN stealth browser with a staggered launch (one-IP
+                # bursts trip Cloudflare rate limits, so launches are
+                # spaced out)
+                parallel = max(1, min(10, int(
+                    self.config.get("batch", {}).get("parallel", 1))))
+                batch_now = runnable[:parallel]
+                if len(batch_now) == 1:
+                    await self._run_one(batch_now[0], batch_id, retry_at,
+                                        failures)
+                else:
+                    async def staggered(sid, idx):
+                        await asyncio.sleep(idx * 2.0)
+                        await self._run_one(sid, batch_id, retry_at,
+                                            failures)
+                    await asyncio.gather(*(
+                        staggered(sid, i)
+                        for i, sid in enumerate(batch_now)))
                 # interval between rounds: zero means the next loops start
                 # immediately after these finish
                 deadline = time.monotonic() + max(0.0, gap)
@@ -244,9 +257,11 @@ class Engine:
         """Run one session. With parallel > 1 each call owns a dedicated
         stealth browser; with parallel == 1 the batch-shared browser is
         reused (fastest single-loop mode)."""
-        # ONE browser per running loop, always. Parallel browsers are
-        # disabled: they burst one IP into Cloudflare rate limits.
-        own_browser = False
+        # parallel > 1: each concurrent loop owns a dedicated stealth
+        # browser; parallel == 1 reuses the single batch-shared browser
+        parallel = max(1, min(10, int(
+            self.config.get("batch", {}).get("parallel", 1))))
+        own_browser = parallel > 1
         session = self.db.get_session(sid)
         participant_row = None
         if session and session.get("participant_id"):
