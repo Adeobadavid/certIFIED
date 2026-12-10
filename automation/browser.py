@@ -47,11 +47,38 @@ def launch_args(assist: bool = False) -> list[str]:
     Turnstile verification loop - hence opt-in via config rather than
     on by default.
     """
-    args = ["--disable-blink-features=AutomationControlled"]
+    args = ["--disable-blink-features=AutomationControlled",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-background-timer-throttling"]
     if assist and os.path.isdir(ASSIST_EXT_DIR):
         args += [f"--disable-extensions-except={ASSIST_EXT_DIR}",
                  f"--load-extension={ASSIST_EXT_DIR}"]
     return args
+
+# Block heavy static assets at the network layer: images/fonts are pure
+# payload for automation (all interaction is DOM-level) and typically
+# shave seconds off every page load. Media/video is allowed so course
+# videos still load their metadata.
+# Third-party analytics/tracking domains never matter for the course and
+# each one costs a DNS+TLS handshake per page load.
+BLOCKED_HOSTS = ("newrelic", "nr-data.net", "google-analytics",
+                 "googletagmanager", "doubleclick", "facebook.net",
+                 "analytics", "hotjar", "clarity.ms", "fullstory",
+                 "segment.io", "amplitude")
+
+
+async def _route_block_heavy(route):
+    url = route.request.url or ""
+    if any(h in url for h in BLOCKED_HOSTS):
+        await route.abort()
+        return
+    rtype = route.request.resource_type
+    if rtype in ("image", "font"):
+        await route.abort()
+        return
+    await route.continue_()
+
 
 INIT_SCRIPT = """
 Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
@@ -79,9 +106,10 @@ async def get_shared_browser(playwright, headless: bool,
     ever helps within a single loop; a stale entry from a dead loop is
     detected and replaced.
     """
-    key = f"{'headless' if headless else 'headed'}-{assist}"
+    loop = asyncio.get_running_loop()
+    key = f"{'headless' if headless else 'headed'}-{assist}-{id(loop)}"
     entry = _SHARED.get(key)
-    if entry is not None:
+    if entry is not None and entry.get("loop") is loop:
         try:
             if entry["browser"].is_connected():
                 return entry["browser"]
@@ -97,7 +125,8 @@ async def get_shared_browser(playwright, headless: bool,
             pass
     browser = await playwright.chromium.launch(headless=headless,
                                                args=launch_args(assist))
-    _SHARED[key] = {"playwright": playwright, "browser": browser}
+    _SHARED[key] = {"playwright": playwright, "browser": browser,
+                    "loop": loop}
     return browser
 
 
@@ -129,7 +158,7 @@ class BrowserSession:
     def __init__(self, headless: bool = True, timeout_ms: int = 60000,
                  user_data_dir: str | None = None, isolated: bool = True,
                  assist_extension: bool = False, cloak: bool = False,
-                 engine: str = "playwright"):
+                 engine: str = "playwright", block_assets: bool = False):
         self.headless = headless
         self.timeout_ms = timeout_ms
         self.user_data_dir = user_data_dir
@@ -137,6 +166,7 @@ class BrowserSession:
         self.assist_extension = assist_extension
         self.cloak = cloak and _cloak_launch_async is not None
         self.engine = engine
+        self.block_assets = block_assets
         self._owns_browser = False
         self.last_cloak_error = ""
         self._cdp_driver = None
@@ -162,15 +192,25 @@ class BrowserSession:
         self._playwright = await async_playwright().start()
         self.browser = await self._playwright.chromium.connect_over_cdp(
             endpoint)
-        self.context = (self.browser.contexts[0]
-                        if self.browser.contexts
-                        else await self.browser.new_context())
-        self.page = (self.context.pages[0]
-                     if self.context.pages else await self.context.new_page())
+        # Always create a FRESH context: SeleniumBase's default context
+        # owns the page it opened, and closing/reusing it kills the CDP
+        # target ("Target page, context or browser has been closed").
+        self.context = await self.browser.new_context(
+            viewport={"width": 1366, "height": 900},
+            locale="en-NG",
+            user_agent=USER_AGENT,
+        )
+        await self.context.add_init_script(INIT_SCRIPT)
+        self.page = await self.context.new_page()
         try:
             self.context.set_default_timeout(self.timeout_ms)
         except Exception:
             pass
+        if self.block_assets:
+            try:
+                await self.context.route("**/*", _route_block_heavy)
+            except Exception:
+                pass
 
     async def solve_captcha(self) -> bool:
         """Hand the captcha to SeleniumBase when one appears."""
@@ -184,9 +224,17 @@ class BrowserSession:
 
     async def start(self) -> "BrowserSession":
         if self.engine == "seleniumbase":
-            await self._start_seleniumbase()
-            return self
+            try:
+                await self._start_seleniumbase()
+                return self
+            except Exception as exc:
+                self.last_cloak_error = str(exc)[:160]
+                self._cdp_driver = None
+                self._playwright = None
+                self.engine = "playwright"
         if not self.cloak:
+            self._playwright = await async_playwright().start()
+        elif self.user_data_dir and self._playwright is None:
             self._playwright = await async_playwright().start()
         if self.user_data_dir:
             os.makedirs(self.user_data_dir, exist_ok=True)
@@ -237,6 +285,11 @@ class BrowserSession:
             )
             await self.context.add_init_script(INIT_SCRIPT)
             self.context.set_default_timeout(self.timeout_ms)
+            if self.block_assets:
+                try:
+                    await self.context.route("**/*", _route_block_heavy)
+                except Exception:
+                    pass
             self.page = await self.context.new_page()
         return self
 
@@ -248,13 +301,23 @@ class BrowserSession:
     async def stop(self) -> None:
         """Close this participant's context; keep the shared Chromium alive."""
         if self._cdp_driver is not None:
-            for closer in (lambda: self.browser.close(),
-                           lambda: self._cdp_driver.stop(),
-                           lambda: self._playwright.stop()):
-                try:
-                    await closer()
-                except Exception:
-                    pass
+            # close only OUR context, then detach Playwright; leave the
+            # SeleniumBase-owned browser/driver for its own teardown
+            try:
+                if self.context is not None:
+                    await self.context.close()
+            except Exception:
+                pass
+            try:
+                if self._playwright is not None:
+                    await self._playwright.stop()
+            except Exception:
+                pass
+            try:
+                if self._cdp_driver is not None:
+                    await self._cdp_driver.stop()
+            except Exception:
+                pass
             self._cdp_driver = None
             self._playwright = self.browser = self.context = self.page = None
             return

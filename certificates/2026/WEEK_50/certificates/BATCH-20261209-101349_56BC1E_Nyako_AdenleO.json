@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261209-101349-S001-56BC1E",
+  "batch_id": "BATCH-20261209-101349",
+  "participant_name": "Nyako AdenleO",
+  "participant_email": "nyako.adenleo@icloud.com",
+  "date": "2026-12-09",
+  "time": "10:38:45",
+  "datetime": "2026-12-09T10:38:45",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261209-101349_56BC1E_Nyako_AdenleO.png",
+  "image_width": 1366,
+  "image_height": 900,
+  "sha256": "8aae3d3f68b59bd808161e98e11533b3a7df3332480d4cd61d1d5e2bfbade6c4",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "page-viewport"
+  }
+}

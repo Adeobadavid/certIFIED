@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261209-065909-S001-9B8FF8",
+  "batch_id": "BATCH-20261209-065909",
+  "participant_name": "Akanchukwu Offiong",
+  "participant_email": "akanchukwu.offiong@zoho.com",
+  "date": "2026-12-09",
+  "time": "07:27:37",
+  "datetime": "2026-12-09T07:27:37",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261209-065909_9B8FF8_Akanchukwu_Offiong.png",
+  "image_width": 1366,
+  "image_height": 900,
+  "sha256": "7fd34029a86b3e16cc72f7a4a24f0cef352873eb69f8fc9f821331200363ad9f",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "page-viewport"
+  }
+}

@@ -22,7 +22,8 @@ import os
 import time
 
 from .browser import BrowserSession
-from .thinkific import LessonItem, Outcome, ThinkificDriver
+from .thinkific import (PLAYER, LessonItem, Outcome, ThinkificDriver,
+                        parse_kind)
 
 
 class StageResult:
@@ -105,9 +106,17 @@ class CourseWorkflow:
 
     async def _stage(self, name: str, fn, *args, **kwargs) -> StageResult:
         """Run one stage with configured retries."""
+        if self._stop_event is not None and self._stop_event.is_set():
+            return StageResult(name, "skipped", "engine stopped")
+        await self._wait_if_paused()
+        if self._stop_event is not None and self._stop_event.is_set():
+            return StageResult(name, "skipped", "engine stopped")
         retries = int(self.course.get("step_retries", 2))
         last_err = ""
         for attempt in range(retries + 1):
+            if self._stop_event is not None and self._stop_event.is_set():
+                return StageResult(name, "skipped", "engine stopped")
+            await self._wait_if_paused()
             try:
                 result = await fn(*args, **kwargs)
                 result.url = self._url()
@@ -136,6 +145,12 @@ class CourseWorkflow:
             return self.browser.page.url if self.browser and self.browser.page else ""
         except Exception:
             return ""
+
+    async def _wait_if_paused(self) -> None:
+        while self._pause_event is not None and self._pause_event.is_set():
+            if self._stop_event is not None and self._stop_event.is_set():
+                return
+            await asyncio.sleep(0.25)
 
     def _profile_dir(self) -> str | None:
         """Local persistent browser profile (diagnostics only)."""
@@ -185,6 +200,10 @@ class CourseWorkflow:
         items = self.items
         if not items:
             return StageResult("complete_lessons", "failed", "no items")
+        if self.course.get("sequential", True):
+            # the proven human flow: finish, CONTINUE, next item -
+            # chapters unlock on their own
+            return await self._stage_sequential(stop_event)
 
         n_workers = max(1, min(int(self.course.get("lesson_workers", 6)),
                                len(items)))
@@ -259,6 +278,212 @@ class CourseWorkflow:
         except Exception:
             pass
 
+    async def _stage_sequential(self, stop_event) -> StageResult:
+        """Complete items in platform order with exactly one advancement.
+
+        A completed page is never re-opened merely to press CONTINUE;
+        when Ember does not change the URL, the next pending item is
+        opened directly. This removes the old completed-lesson loop.
+        """
+        driver = self.driver
+        attempts: dict[str, int] = {}
+        stalls = 0
+        if parse_kind(driver.page.url or "")[0] is None:
+            # not standing on an item yet (fresh login): jump straight to
+            # the first incomplete item - no detour through the root
+            nxt0 = first_pending()
+            await driver.goto(nxt0.url if nxt0 is not None else PLAYER)
+            await asyncio.sleep(300 / 1000)
+
+        def pending_items(exclude: str = "") -> list[LessonItem]:
+            # failed items with attempts left stay in the queue - quizzes
+            # are the certificate gate, they must be retried
+            out = []
+            for i in self.items:
+                if i.ident == exclude:
+                    continue
+                if getattr(i, "platform_completed", False):
+                    continue
+                res = self.item_results.get(i.ident)
+                if res is not None and res.ok:
+                    continue
+                if res is not None and attempts.get(i.ident, 0) >= 2:
+                    continue
+                out.append(i)
+            return out
+
+        def first_pending() -> LessonItem | None:
+            # after a relogin, jump straight to the first item the platform
+            # has not marked complete - no detour through the player root
+            remaining = pending_items()
+            return remaining[0] if remaining else None
+
+        def completed_count() -> int:
+            return len(self.items) - len(pending_items())
+
+        def next_pending_after(ident: str) -> LessonItem | None:
+            remaining = pending_items()
+            if not remaining:
+                return None
+            order = [i.ident for i in self.items]
+            if ident in order:
+                later = [i for i in remaining
+                         if order.index(i.ident) > order.index(ident)]
+                if later:
+                    return later[0]
+            return remaining[0]
+
+        for _ in range(240):
+            if stop_event is not None and stop_event.is_set():
+                break
+            if self.items and completed_count() == len(self.items):
+                break
+
+            # classify the current page in one round-trip and act on it
+            try:
+                st = await driver.page.evaluate(
+                    "() => (typeof window !== 'undefined') ? null : null")
+            except Exception:
+                st = None
+            from .thinkific import PAGE_STATE_JS
+            try:
+                st = await driver.page.evaluate(PAGE_STATE_JS)
+            except Exception:
+                st = None
+
+            if st and st.get("certificate_cta"):
+                # left panel now offers GET YOUR CERTIFICATE: stop the
+                # lesson chain and let the certificate stage handle it
+                self.db.log("GET YOUR CERTIFICATE visible in panel",
+                            session_id=self.session.get("session_id"))
+                break
+            if st and st.get("completed") and st.get("has_continue"):
+                # any completion screen (survey/quiz/lesson): press
+                # CONTINUE immediately and move on
+                await driver.advance()
+                continue
+            if st and st.get("gated"):
+                nxt = next_pending_after("")
+                if nxt is None:
+                    break
+                await driver.goto(nxt.url)
+                continue
+
+            url = driver.page.url or ""
+            item = self._item_for_url(url)
+            if item is None:
+                _, parsed_ident = parse_kind(url)
+                item = next((i for i in self.items
+                             if i.ident == parsed_ident), None)
+            if item is None:
+                # Recovery for the player root, an expired session, or a
+                # half-finished Ember transition. Never synthesize an
+                # "unknown" lesson from sign-in/completion URLs.
+                nxt = next_pending_after("")
+                if nxt is None:
+                    break
+                try:
+                    await driver.goto(nxt.url)
+                    await driver.wait_content(timeout=3500)
+                except Exception as exc:
+                    return StageResult("complete_lessons", "failed",
+                                       f"navigation recovery: {exc}")
+                continue
+
+            ident = item.ident
+            prev = self.item_results.get(ident)
+            if prev is not None:
+                # already handled this run: advance or move past it, never
+                # rework it - that is what caused loops back to lesson one
+                if prev.ok:
+                    advanced = await driver.advance()
+                    if not advanced:
+                        nxt = next_pending_after(ident)
+                        if nxt is None:
+                            break
+                        await driver.goto(nxt.url)
+                        await driver.wait_content(timeout=8000)
+                else:
+                    nxt = next_pending_after(ident)
+                    if nxt is None:
+                        break
+                    await driver.goto(nxt.url)
+                    await driver.wait_content(timeout=8000)
+                continue
+
+            # the platform remembers completed items across requeues:
+            # recognize them and move on instead of redoing them
+            try:
+                if await driver.is_completed():
+                    self.item_results[ident] = Outcome(
+                        True, "already complete on platform")
+                    self.db.log(f"item {ident} [{item.kind}]: "
+                                f"already complete on platform",
+                                session_id=self.session.get("session_id"))
+                    advanced = await driver.advance()
+                    if not advanced:
+                        nxt = next_pending_after(ident)
+                        if nxt is not None:
+                            await driver.goto(nxt.url)
+                            await driver.wait_content(timeout=8000)
+                    continue
+            except Exception:
+                pass
+
+            t0 = time.monotonic()
+            try:
+                out = await driver.complete_item(item, self.participant)
+            except Exception as exc:
+                out = Outcome(False, f"{type(exc).__name__}: {exc}")
+            ms = int((time.monotonic() - t0) * 1000)
+            self.item_results[ident] = out
+            self._log_item(ident, item.kind, out)
+            self.db.log(f"timing item {ident} [{item.kind}]: {ms}ms",
+                        session_id=self.session.get("session_id"))
+
+            if not out.ok:
+                attempts[ident] = attempts.get(ident, 0) + 1
+                stalls += 1
+                if attempts[ident] >= 2:
+                    # give up on this item and walk on; gated items fail
+                    # fast, so the chain still sweeps the course
+                    nxt = next_pending_after(ident)
+                    if nxt is None or stalls >= 8:
+                        break
+                    await driver.goto(nxt.url)
+                    await driver.wait_content(timeout=8000)
+                    continue
+
+            stalls = 0
+            if self.items and completed_count() == len(self.items):
+                break
+            if not out.data.get("advanced"):
+                advanced = await driver.advance()
+                if not advanced:
+                    nxt = next_pending_after(ident)
+                    if nxt is not None:
+                        await driver.goto(nxt.url)
+                        await driver.wait_content(timeout=8000)
+
+        done = completed_count()
+        ok = done == len(self.items) and bool(self.items)
+        return StageResult(
+            "complete_lessons", "ok" if ok else "failed",
+            f"{done}/{len(self.items)} items in sequential chain mode",
+            observations={"completed": done, "total": len(self.items)})
+
+    def _item_for_url(self, url: str):
+        for item in self.items:
+            if url and (url == item.url or url.rstrip("/") ==
+                        (item.url or "").rstrip("/")):
+                return item
+        return None
+
+    def _log_item(self, ident: str, kind: str, out) -> None:
+        self.db.log(f"item {ident} [{kind}]: "
+                    f"{'ok' if out.ok else 'FAIL'} {out.detail[:140]}",
+                    session_id=self.session.get("session_id"))
+
     async def stage_handover(self) -> StageResult:
         """Human-in-the-loop handover.
 
@@ -300,6 +525,10 @@ class CourseWorkflow:
         cert_data: dict = {}
         started = time.time()
         while not closed.is_set():
+            await self._wait_if_paused()
+            if self._stop_event is not None and self._stop_event.is_set():
+                closed.set()
+                break
             if time.time() - started > 5400:
                 break
             try:
@@ -384,7 +613,8 @@ class CourseWorkflow:
 
     # ------------------------------------------------------------------
     async def run(self, session: dict, participant: dict,
-                 stop_event=None, browser: BrowserSession | None = None) -> list[dict]:
+                 stop_event=None, browser: BrowserSession | None = None,
+                 pause_event=None) -> list[dict]:
         """Execute the full workflow for one session; return the trace.
 
         When `browser` is supplied the session reuses it (batch-scoped
@@ -393,6 +623,8 @@ class CourseWorkflow:
         """
         self.session = session
         self.participant = participant
+        self._stop_event = stop_event
+        self._pause_event = pause_event
         self.trace = []
         self.items = []
         self.item_results = {}
@@ -407,6 +639,7 @@ class CourseWorkflow:
             assist_extension=bool(self.course.get("assist_extension")),
             cloak=bool(self.course.get("cloak_browser", True)),
             engine=str(self.course.get("browser_engine", "playwright")),
+            block_assets=bool(self.course.get("block_assets", False)),
         )
         if owns_browser:
             await self.browser.start()
@@ -423,6 +656,7 @@ class CourseWorkflow:
             self.browser.page, timeout_ms=timeout_ms, log=_log,
             assessment_option=participant.get("assessment_option", "B"),
             solve_captcha=self.browser.solve_captcha,
+            db=self.db,
         )
         try:
             await self._stage("register_or_login",
@@ -473,24 +707,44 @@ class CourseWorkflow:
             await ctx.clear_cookies()
         except Exception:
             pass
-        # one dedicated window, fresh cache every loop: the cached
-        # interstitial/asset bundle must not leak between participants
-        try:
-            page = self.browser.page
-            if page is not None:
-                cdp = await ctx.new_cdp_session(page)
-                await cdp.send("Network.clearBrowserCache")
-        except Exception:
-            pass
+        # cache is left intact between loops (normal browser loading);
+        # only cookies - which carry identity - are dropped
+        if self.course.get("clear_cache_per_loop", False):
+            try:
+                page = self.browser.page
+                if page is not None:
+                    cdp = await ctx.new_cdp_session(page)
+                    await cdp.send("Network.clearBrowserCache")
+            except Exception:
+                pass
 
     async def _reset_page(self) -> None:
-        """Collapse a shared context back to a single clean page."""
+        """Collapse a shared context back to a single clean page.
+
+        The old main page can be a dead CDP target after a crash; verify
+        it answers before keeping it, otherwise open a fresh one.
+        """
         ctx = self.browser.context
         try:
             pages = ctx.pages
             for p in pages[1:]:
                 await p.close()
-            self.browser.page = pages[0] if pages else await ctx.new_page()
+            keep = pages[0] if pages else None
+            alive = False
+            if keep is not None:
+                try:
+                    await keep.evaluate("() => 1")
+                    alive = True
+                except Exception:
+                    alive = False
+            if not alive:
+                if keep is not None:
+                    try:
+                        await keep.close()
+                    except Exception:
+                        pass
+                keep = await ctx.new_page()
+            self.browser.page = keep
         except Exception:
             pass
 

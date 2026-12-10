@@ -1,62 +1,20 @@
 {
-  "updated_at": "2026-12-09T01:59:11",
-  "count": 4,
+  "updated_at": "2026-12-10T06:06:57",
+  "count": 1,
   "certificates": [
     {
-      "id": 4,
-      "session_id": "BATCH-20261209-014210-S001-273A62",
-      "participant_name": "Marta Akinbiyi",
-      "batch_id": "BATCH-20261209-014210",
-      "year": "2026",
-      "week": "WEEK_50",
-      "image_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261209-014210_273A62_Marta_Akinbiyi.png",
-      "metadata_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261209-014210_273A62_Marta_Akinbiyi.json",
-      "sha256": "95e38f851f301571a675abdd03e06532d6225a98dc5a15cbfdf9a81294f0015d",
-      "image_width": 1366,
-      "image_height": 900,
-      "captured_at": "2026-12-09T01:59:11"
-    },
-    {
-      "id": 3,
-      "session_id": "BATCH-20261208-032316-S001-9A37A8",
-      "participant_name": "Ifeanyi Wale",
-      "batch_id": "BATCH-20261208-032316",
-      "year": "2026",
-      "week": "WEEK_50",
-      "image_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261208-032316_9A37A8_Ifeanyi_Wale.png",
-      "metadata_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261208-032316_9A37A8_Ifeanyi_Wale.json",
-      "sha256": "0a3b00afeed7513bec5513257a3ac9e7caee4e2973886ed55aed301538ed208a",
-      "image_width": 1366,
-      "image_height": 1946,
-      "captured_at": "2026-12-08T03:27:05"
-    },
-    {
-      "id": 2,
-      "session_id": "BATCH-20261208-025109-S001-775384",
-      "participant_name": "Uche Gumi",
-      "batch_id": "BATCH-20261208-025109",
-      "year": "2026",
-      "week": "WEEK_50",
-      "image_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261208-025109_775384_Uche_Gumi.png",
-      "metadata_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261208-025109_775384_Uche_Gumi.json",
-      "sha256": "4c3cce1fdd6d7abe2051a33c2a7d3af5803cdd70295db158e7c33b0bba39d1b3",
-      "image_width": 26,
-      "image_height": 25,
-      "captured_at": "2026-12-08T02:54:50"
-    },
-    {
       "id": 1,
-      "session_id": "BATCH-20261208-023823-S001-3F2692",
-      "participant_name": "Gbada Babawale",
-      "batch_id": "BATCH-20261208-023823",
+      "session_id": "S1",
+      "participant_name": "Adebayo John",
+      "batch_id": "B1",
       "year": "2026",
       "week": "WEEK_50",
-      "image_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261208-023823_3F2692_Gbada_Babawale.png",
-      "metadata_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261208-023823_3F2692_Gbada_Babawale.json",
-      "sha256": "1f1fa4fa4ca2931be6550d76715bcc929fa6aaeea2e6946fcea5cd2754a3f30c",
-      "image_width": 26,
-      "image_height": 25,
-      "captured_at": "2026-12-08T02:40:58"
+      "image_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\B1_S1_Adebayo_John_10.png",
+      "metadata_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\B1_S1_Adebayo_John_10.json",
+      "sha256": "707b55b97725e5ddc58dbea8eaff61602906f61d4d33b34a91b37b5b98d515e6",
+      "image_width": 800,
+      "image_height": 600,
+      "captured_at": "2026-12-10T06:06:57"
     }
   ]
 }

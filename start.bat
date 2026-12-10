@@ -7,7 +7,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-python -c "import flask, playwright" >nul 2>nul
+python -c "import flask, playwright, seleniumbase" >nul 2>nul
 if errorlevel 1 (
   echo Installing dependencies (first run only)...
   python -m pip install -r requirements.txt

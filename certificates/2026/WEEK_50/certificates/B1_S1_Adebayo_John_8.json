@@ -1,0 +1,18 @@
+{
+  "session_id": "S1",
+  "batch_id": "B1",
+  "participant_name": "Adebayo John",
+  "participant_email": "a@b.com",
+  "date": "2026-12-10",
+  "time": "04:28:09",
+  "datetime": "2026-12-10T04:28:09",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "B1_S1_Adebayo_John_8.png",
+  "image_width": 800,
+  "image_height": 600,
+  "sha256": "707b55b97725e5ddc58dbea8eaff61602906f61d4d33b34a91b37b5b98d515e6",
+  "duplicate_of_existing": false,
+  "stage_details": {}
+}

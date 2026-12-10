@@ -120,6 +120,11 @@ class EvidenceManager:
             self.db.insert_certificate(record)
             self.db.update_session(session_id, certificate_path=image_path)
             self._copy_to_drive(image_path, metadata_path)
+        else:
+            existing = self.db.get_certificate_by_sha(digest)
+            if existing and existing.get("image_path"):
+                self.db.update_session(session_id,
+                                       certificate_path=existing["image_path"])
         self._update_index()
         self.db.log(
             f"Certificate {'(duplicate) ' if duplicate else ''}saved: "
@@ -158,9 +163,9 @@ class EvidenceManager:
         if not drive or not os.path.isdir(drive):
             return
         try:
+            cert_rel = os.path.relpath(image_path, CERT_ROOT)
             dest = os.path.join(drive, "cerTIFIED", "certificates",
-                               os.path.basename(os.path.dirname(image_path)),
-                               os.path.basename(os.path.dirname(image_path)))
+                                os.path.dirname(cert_rel))
             os.makedirs(dest, exist_ok=True)
             shutil.copy2(image_path, os.path.join(dest,
                                                   os.path.basename(image_path)))

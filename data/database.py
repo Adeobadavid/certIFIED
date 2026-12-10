@@ -92,6 +92,18 @@ CREATE TABLE IF NOT EXISTS workflow_baseline (
     notes     TEXT,
     saved_at  TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS answers_memory (
+    question    TEXT PRIMARY KEY,
+    answer      TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS page_cache (
+    url        TEXT PRIMARY KEY,
+    html       TEXT NOT NULL,
+    saved_at   TEXT NOT NULL
+);
 """
 
 
@@ -155,6 +167,36 @@ class Database:
             "INSERT INTO logs(level, message, session_id, created_at) VALUES (?,?,?,?)",
             (level, message, session_id, self.now()),
         )
+
+    # -- learned answers & page memory ---------------------------------
+    def learned_answer(self, question: str) -> str:
+        rows = self.query(
+            "SELECT answer FROM answers_memory WHERE question = ? "
+            "ORDER BY updated_at DESC LIMIT 1", (question,))
+        return rows[0]["answer"] if rows else ""
+
+    def remember_answer(self, question: str, answer: str) -> None:
+        self.execute(
+            "INSERT INTO answers_memory(question, answer, updated_at) "
+            "VALUES (?,?,?) "
+            "ON CONFLICT(question) DO UPDATE SET answer=excluded.answer, "
+            "updated_at=excluded.updated_at",
+            (question, answer, self.now()))
+
+    def all_learned(self) -> dict:
+        return {r["question"]: r["answer"] for r in self.query(
+            "SELECT question, answer FROM answers_memory")}
+
+    def get_page_html(self, url: str) -> str:
+        rows = self.query("SELECT html FROM page_cache WHERE url = ?",
+                         (url,))
+        return rows[0]["html"] if rows else ""
+
+    def save_page_html(self, url: str, html: str) -> None:
+        self.execute(
+            "INSERT INTO page_cache(url, html, saved_at) VALUES (?,?,?) "
+            "ON CONFLICT(url) DO UPDATE SET html=excluded.html, "
+            "saved_at=excluded.saved_at", (url, html, self.now()))
 
     def recent_logs(self, limit: int = 100) -> list[dict]:
         return self.query(
@@ -290,6 +332,11 @@ class Database:
     def certificate_exists(self, sha256: str) -> bool:
         rows = self.query("SELECT id FROM certificates WHERE sha256 = ?", (sha256,))
         return bool(rows)
+
+    def get_certificate_by_sha(self, sha256: str) -> dict | None:
+        rows = self.query(
+            "SELECT * FROM certificates WHERE sha256 = ? LIMIT 1", (sha256,))
+        return rows[0] if rows else None
 
     def list_certificates(self, limit: int = 200) -> list[dict]:
         return self.query("SELECT * FROM certificates ORDER BY id DESC LIMIT ?",

@@ -40,6 +40,14 @@ def merge_config(current: dict, patch: dict) -> dict:
     return current
 
 
+def bounded_int(value, default: int, minimum: int, maximum: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(parsed, maximum))
+
+
 def create_app() -> Flask:
     config = load_config()
     db = Database(config.get("database", {}).get("path"))
@@ -73,6 +81,10 @@ def create_app() -> Flask:
     @app.post("/api/start")
     def api_start():
         body = request.get_json(silent=True) or {}
+        if body.get("parallel") is not None:
+            config.setdefault("batch", {})["parallel"] = max(
+                1, min(10, int(body["parallel"])))
+            save_config(config)
         result = engine.start(
             sessions=body.get("sessions"),
             interval=body.get("interval_seconds"),
@@ -105,19 +117,29 @@ def create_app() -> Flask:
     def api_sessions():
         batch = request.args.get("batch_id") or None
         status = request.args.get("status") or None
-        limit = int(request.args.get("limit", 200))
+        limit = bounded_int(request.args.get("limit"), 200, 1, 5000)
         return jsonify(db.list_sessions(batch_id=batch, status=status,
                                         limit=limit))
 
     @app.get("/api/logs")
     def api_logs():
-        limit = int(request.args.get("limit", 100))
+        limit = bounded_int(request.args.get("limit"), 100, 1, 5000)
         return jsonify(db.recent_logs(limit))
 
     @app.get("/api/errors")
     def api_errors():
-        limit = int(request.args.get("limit", 50))
+        limit = bounded_int(request.args.get("limit"), 50, 1, 5000)
         return jsonify(db.recent_errors(limit))
+
+    @app.post("/api/cleanup")
+    def api_cleanup():
+        """Dashboard cleanup: failed loops are requeued (credentials are
+        never wasted - they retry), errors are cleared, and the session
+        list is filtered to successful + active work."""
+        requeued = engine.retry_failed(None)
+        db.execute("DELETE FROM errors")
+        db.log("Dashboard cleanup: failed sessions requeued, errors cleared")
+        return jsonify({"ok": True, "requeued": requeued})
 
     @app.get("/api/certificates")
     def api_certificates():
@@ -172,6 +194,21 @@ def create_app() -> Flask:
     @app.put("/api/config")
     def api_put_config():
         patch = request.get_json(silent=True) or {}
+        if not isinstance(patch, dict):
+            return jsonify({"ok": False, "message": "configuration must be a JSON object"}), 400
+        for section in ("server", "course", "batch", "surveys",
+                        "assessments", "brain", "evidence", "database"):
+            if section in patch and not isinstance(patch[section], dict):
+                return jsonify({"ok": False,
+                                "message": f"{section} must be a JSON object"}), 400
+        if "batch" in patch:
+            batch_patch = patch["batch"]
+            for key in ("sessions_per_batch", "max_retries_per_session"):
+                if key in batch_patch:
+                    batch_patch[key] = bounded_int(batch_patch[key], 1, 1, 100)
+            if "interval_seconds" in batch_patch:
+                batch_patch["interval_seconds"] = bounded_int(
+                    batch_patch["interval_seconds"], 0, 0, 3600)
         merge_config(config, patch)
         save_config(config)
         db.log("Configuration updated")
@@ -236,7 +273,17 @@ def create_app() -> Flask:
     def open_certificate():
         body = request.get_json(silent=True) or {}
         path = body.get("path", "")
+        if isinstance(path, str) and path.startswith("/certificates/"):
+            path = os.path.join("certificates",
+                                path[len("/certificates/"):].replace("/", os.sep))
         full = path if os.path.isabs(path) else os.path.join(BASE_DIR, path)
+        try:
+            full = os.path.realpath(full)
+            allowed = os.path.realpath(os.path.join(BASE_DIR, "certificates"))
+            if os.path.commonpath([allowed, full]) != allowed:
+                return jsonify({"ok": False, "message": "path outside certificate folder"}), 400
+        except (OSError, ValueError):
+            return jsonify({"ok": False, "message": "invalid certificate path"}), 400
         from automation.evidence import EvidenceManager
         return jsonify({"ok": EvidenceManager.open_image(full)})
 

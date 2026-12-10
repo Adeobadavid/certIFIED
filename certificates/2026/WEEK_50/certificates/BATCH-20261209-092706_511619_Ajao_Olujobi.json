@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261209-092706-S001-511619",
+  "batch_id": "BATCH-20261209-092706",
+  "participant_name": "Ajao Olujobi",
+  "participant_email": "ajao.olujobi@zoho.com",
+  "date": "2026-12-09",
+  "time": "09:56:48",
+  "datetime": "2026-12-09T09:56:48",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261209-092706_511619_Ajao_Olujobi.png",
+  "image_width": 1366,
+  "image_height": 900,
+  "sha256": "ba67c7a80da01bd3117ee3c8e2d04c750223bbf915945f4f5dac6af176894c7b",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "page-viewport"
+  }
+}

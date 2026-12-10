@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261209-072942-S001-90E47D",
+  "batch_id": "BATCH-20261209-072942",
+  "participant_name": "Duru Oko-John",
+  "participant_email": "duru.oko-john@ymail.com",
+  "date": "2026-12-09",
+  "time": "08:06:05",
+  "datetime": "2026-12-09T08:06:05",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261209-072942_90E47D_Duru_Oko_John.png",
+  "image_width": 1366,
+  "image_height": 900,
+  "sha256": "c7d44618de2df3053b9430d7477cee7163354085cae53a5b0a152e3e06f4f0a6",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "page-viewport"
+  }
+}

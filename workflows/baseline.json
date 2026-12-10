@@ -3,7 +3,7 @@
     {
       "name": "register_or_login",
       "status": "ok",
-      "detail": "registered marta.akinbiyi@ymail.com",
+      "detail": "registered akanchukwu.offiong@zoho.com",
       "url": "https://course.msmehub.org/collections",
       "observations": {
         "url": "https://course.msmehub.org/collections"
@@ -13,14 +13,77 @@
       "name": "enter_course",
       "status": "ok",
       "detail": "enrolled; 66 curriculum items",
-      "url": "https://course.msmehub.org/courses/take/YEP",
+      "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
       "observations": {
-        "url": "https://course.msmehub.org/courses/take/YEP",
+        "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
         "items": 66
       }
     },
     {
-      "name": "handover",
+      "name": "complete_lessons",
+      "status": "failed",
+      "detail": "33/66 items in sequential chain mode",
+      "url": "https://course.msmehub.org/courses/take/YEP/lessons/71888908-introduction-to-time-management",
+      "observations": {}
+    },
+    {
+      "name": "complete_lessons",
+      "status": "failed",
+      "detail": "56/66 items in sequential chain mode",
+      "url": "https://course.msmehub.org/courses/take/YEP/completion",
+      "observations": {}
+    },
+    {
+      "name": "complete_lessons",
+      "status": "failed",
+      "detail": "56/66 items in sequential chain mode",
+      "url": "https://course.msmehub.org/courses/take/YEP/completion",
+      "observations": {}
+    },
+    {
+      "name": "complete_lessons",
+      "status": "failed",
+      "detail": "56/66 items in sequential chain mode",
+      "url": "https://course.msmehub.org/courses/take/YEP/completion",
+      "observations": {}
+    },
+    {
+      "name": "assessments",
+      "status": "failed",
+      "detail": "0/10 quizzes completed",
+      "url": "https://course.msmehub.org/courses/take/YEP/completion",
+      "observations": {}
+    },
+    {
+      "name": "assessments",
+      "status": "failed",
+      "detail": "0/10 quizzes completed",
+      "url": "https://course.msmehub.org/courses/take/YEP/completion",
+      "observations": {}
+    },
+    {
+      "name": "assessments",
+      "status": "failed",
+      "detail": "0/10 quizzes completed",
+      "url": "https://course.msmehub.org/courses/take/YEP/completion",
+      "observations": {}
+    },
+    {
+      "name": "assessments",
+      "status": "failed",
+      "detail": "0/10 quizzes completed",
+      "url": "https://course.msmehub.org/courses/take/YEP/completion",
+      "observations": {}
+    },
+    {
+      "name": "surveys",
+      "status": "ok",
+      "detail": "2/2 surveys completed",
+      "url": "https://course.msmehub.org/courses/take/YEP/completion",
+      "observations": {}
+    },
+    {
+      "name": "certificate",
       "status": "ok",
       "detail": "certificate page captured",
       "url": "https://course.msmehub.org/courses/take/YEP/completion",
@@ -28,25 +91,13 @@
         "width": 1366,
         "height": 900,
         "selector": "page-viewport",
-        "url": "https://course.msmehub.org/certificates/s45n8txrso"
-      }
-    },
-    {
-      "name": "certificate",
-      "status": "ok",
-      "detail": "certificate page captured",
-      "url": "",
-      "observations": {
-        "width": 1366,
-        "height": 900,
-        "selector": "page-viewport",
-        "url": "https://course.msmehub.org/certificates/s45n8txrso"
+        "url": "https://course.msmehub.org/certificates/l7damcas6z"
       }
     },
     {
       "name": "finalize",
       "status": "ok",
-      "detail": "evidence saved: C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261209-014210_273A62_Marta_Akinbiyi.png",
+      "detail": "evidence saved: C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261209-065909_9B8FF8_Akanchukwu_Offiong.png",
       "url": "https://course.msmehub.org/courses/take/YEP/completion",
       "observations": {}
     }

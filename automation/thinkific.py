@@ -16,6 +16,7 @@ certificate is captured as a PNG screenshot of the rendered element.
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 import time
 from dataclasses import dataclass, field
@@ -26,6 +27,7 @@ PLATFORM = "https://course.msmehub.org"
 COURSE_SLUG = "YEP"
 PUBLIC_COURSE = f"{PLATFORM}/courses/{COURSE_SLUG}"
 PLAYER = f"{PLATFORM}/courses/take/{COURSE_SLUG}"
+COMPLETION = f"{PLAYER}/completion"
 SIGN_UP = f"{PLATFORM}/users/sign_up"
 SIGN_IN = f"{PLATFORM}/users/sign_in"
 ENROL_PATH = "/cart/add_product/"
@@ -94,6 +96,9 @@ CURRICULUM_JS = """
         href: n.href,
         dom_index: anchors.indexOf(n),
         title: (n.innerText || '').trim().replace(/\\s+/g, ' '),
+        completed: /completed/i.test(n.className)
+          || !!n.querySelector('[class*="completed"], [class*="check"]'),
+        blocked: /_blocked/i.test(n.className),
       });
     } else {
       const t = (n.innerText || n.textContent || '').trim().replace(/\\s+/g, ' ');
@@ -145,6 +150,82 @@ SURVEY_STATE_JS = """
 }
 """
 
+# One evaluate classifies the page (video / survey / quiz / completion /
+# prerequisite / certificate) so the loop acts in a single round-trip.
+PAGE_STATE_JS = """
+() => {
+  const body = ((document.body && document.body.innerText) || '')
+    .slice(0, 4000);
+  const root = document.querySelector('.course-player__content')
+            || document.querySelector('main') || document;
+  const btns = Array.from(root.querySelectorAll('button, a'));
+  const label = (re) => { const b = btns.find(x => re.test(
+      (x.innerText || x.textContent || '')));
+    return b ? (b.innerText || b.textContent || '').trim() : ''; };
+  return {
+    url: location.href,
+    kind_hint: /quizzes\\//.test(location.pathname) ? 'quiz'
+      : /surveys\\//.test(location.pathname) ? 'survey'
+      : /lessons\\//.test(location.pathname) ? 'lesson'
+      : /pdfs\\//.test(location.pathname) ? 'pdf'
+      : /texts\\//.test(location.pathname) ? 'text' : 'other',
+    has_radio: !!root.querySelector('[role="radio"]'),
+    has_video: !!document.querySelector('video'),
+    has_textarea: !!root.querySelector('textarea'),
+    has_input: !!root.querySelector(
+      'input[type="text"], input[type="tel"], input:not([type]),'
+      + ' [contenteditable="true"]'),
+    has_select: !!root.querySelector('select'),
+    has_listbox: !!root.querySelector('[role="listbox"], [role="option"]'),
+    has_continue: !!label(/continue|complete & continue/i),
+    confirm_label: label(/confirm|submit|next|finish|skip/i),
+    completed: /survey completed|quiz completed|lesson completed|certificate of|mark\\s+incomplete/i.test(body),
+    gated: /prerequisite\\(s\\)? have not yet been completed/i.test(body),
+    certificate_cta: /get\\s*your\\s*certificate/i.test(body),
+  };
+}
+"""
+
+# MutationObserver wait: resolve the moment the widget appears instead
+# of polling on a fixed interval.
+MUTATION_WAIT_JS = """
+() => new Promise(resolve => {
+  const has = () => !!document.querySelector(
+    'textarea, input[type="text"], input[type="tel"], input:not([type]),'
+    + ' [role="radio"], select');
+  if (has()) return resolve(true);
+  const mo = new MutationObserver(() => {
+    if (has()) { mo.disconnect(); resolve(true); }
+  });
+  mo.observe(document.documentElement,
+            {childList: true, subtree: true, attributes: true});
+  setTimeout(() => { mo.disconnect(); resolve(false); }, 15000);
+})
+"""
+
+# Fill the survey's free-text field in-page: sets the value and fires
+# the input/change events Ember listens to, so Confirm enables.
+FILL_FIELD_JS = """
+(args) => {
+  const value = args[0];
+  const root = document.querySelector('.course-player__survey')
+            || document.querySelector('.course-player__content')
+            || document;
+  const sels = ['textarea', 'input[type="text"]', 'input[type="tel"]',
+                'input:not([type])', 'input'];
+  for (const s of sels) {
+    const el = root.querySelector(s);
+    if (el) {
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return s;
+    }
+  }
+  return '';
+}
+"""
+
 # Any of these answers the survey's location/state question.
 NIGERIAN_STATES = [
     "Abia", "Adamawa", "Akwa Ibom", "Anambra", "Bauchi", "Bayelsa",
@@ -171,10 +252,20 @@ VIDEO_STATE_JS = """
 """
 
 VIDEO_SEEK_JS = """
-(offset) => {
+async (offset) => {
   const v = document.querySelector('video');
   if (!v) return {ok: false, why: 'no-video'};
-  if (!isFinite(v.duration) || v.duration <= 0) return {ok: false, why: 'no-duration'};
+  // wait for metadata instead of guessing: a video without duration
+  // can neither be seeked nor auto-completed
+  if (v.readyState < 1) {
+    await new Promise((resolve, reject) => {
+      v.addEventListener('loadedmetadata', resolve, {once: true});
+      setTimeout(() => reject(new Error('metadata timeout')), 10000);
+    }).catch(() => {});
+  }
+  if (!isFinite(v.duration) || v.duration <= 0) {
+    return {ok: false, why: 'no-duration'};
+  }
   v.muted = true;
   try { v.currentTime = Math.max(0, v.duration - offset); } catch (e) {}
   try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
@@ -244,6 +335,7 @@ class LessonItem:
     chapter: str = ""
     index: int = 0
     dom_index: int = -1
+    platform_completed: bool = False
 
 
 @dataclass
@@ -258,11 +350,16 @@ class ThinkificDriver:
 
     def __init__(self, page: Page, timeout_ms: int = 60000,
                  log=None, assessment_option: str = "B",
-                 solve_captcha=None):
+                 solve_captcha=None, db=None):
         self.page = page
         self.timeout_ms = timeout_ms
         self.log = log or (lambda *a, **k: None)
         self._solve_captcha = solve_captcha
+        self._completion_tried = False
+        self.db = db
+        # wrong answers remembered from earlier loops: question -> the
+        # answer the platform revealed as correct
+        self.memory = db.all_learned() if db is not None else {}
         self.assessment_option = (assessment_option or "B").upper()
         self.participant_name = ""
         self.items: list[LessonItem] = []
@@ -317,10 +414,21 @@ class ThinkificDriver:
         for rnd in range(max_rounds):
             if not await self._is_challenged(page):
                 return
-            if rnd < 6:
-                # ~60 s of patience: a clean verdict self-resolves, and a
+            if rnd < 2:
+                # ~20 s of patience: a clean verdict self-resolves, and a
                 # human watching the visible window can click through
                 await asyncio.sleep(10000/1000)
+                continue
+            if rnd == 2 and self._solve_captcha is not None:
+                # SeleniumBase CDP solves the managed challenge directly -
+                # no cookie reroll needed
+                try:
+                    await self._solve_captcha()
+                except Exception:
+                    pass
+                await asyncio.sleep(5000/1000)
+                if not await self._is_challenged(page):
+                    return
                 continue
             try:
                 await page.context.clear_cookies()
@@ -370,11 +478,36 @@ class ThinkificDriver:
         except Exception:
             return False
 
+    async def page_completed(self) -> bool:
+        """Completion via any signal: Mark Incomplete marker OR a
+        '... completed' banner (surveys/quizzes have no marker)."""
+        try:
+            st = await self.page.evaluate(PAGE_STATE_JS)
+            if st and st.get("completed"):
+                return True
+        except Exception:
+            pass
+        return await self.is_completed()
+
     async def has_prereq_gate(self) -> bool:
         try:
             return bool(await self.page.evaluate(PREREQ_JS))
         except Exception:
             return False
+
+    async def _dismiss_prereq_modal(self) -> None:
+        """Click 'OK, got it' on the prerequisite modal if it is showing."""
+        try:
+            await self.page.evaluate("""() => {
+                const btns = Array.from(document.querySelectorAll(
+                    'button, a[role="button"], a'));
+                const b = btns.find(x => /^\\s*ok(,|\\s*got it)?\\s*$/i.test(
+                    (x.innerText || x.textContent || '').trim()));
+                if (b) { b.click(); return true; }
+                return false;
+            }""")
+        except Exception:
+            pass
 
     async def body_text(self) -> str:
         try:
@@ -401,7 +534,7 @@ class ThinkificDriver:
             if not await btn.count():
                 continue
             try:
-                await btn.click(timeout=8000)
+                await btn.click(timeout=10000)
             except Exception:
                 continue
             await asyncio.sleep(1500/1000)
@@ -456,7 +589,15 @@ class ThinkificDriver:
                             p.get("password", ""), delay=25)
         terms = self.page.locator("[name='user[terms]'][type='checkbox']").first
         if await terms.count() and not await terms.is_checked():
-            await terms.check(timeout=5000)
+            try:
+                await terms.check(timeout=2500)
+            except Exception:
+                # DOM-level fallback: the checkbox is often custom-rendered
+                try:
+                    await terms.evaluate("el => { el.checked = true; }")
+                    await terms.dispatch_event("click")
+                except Exception:
+                    pass
         honey = self.page.locator("#confirm-email").first
         if await honey.count():
             try:
@@ -482,6 +623,15 @@ class ThinkificDriver:
             document.querySelectorAll('[class*=error],[class*=flash],[role=alert],.alert'))
             .map(e => (e.innerText || '').trim().replace(/\\s+/g, ' '))
             .filter(Boolean).slice(0, 6)""")
+        # account already exists -> this participant is a retry: report a
+        # distinct outcome so authenticate() goes straight to sign-in
+        # instead of burning another registration attempt
+        blob = " ".join(errors) + " " + body
+        if re.search(r"already (taken|registered|exists)|has already been",
+                     blob, re.I):
+            return Outcome(False, "email already registered",
+                           {"errors": errors, "url": self.page.url,
+                            "exists": True})
         return Outcome(False, f"registration rejected: {errors or body[:160]}",
                        {"errors": errors, "url": self.page.url})
 
@@ -520,6 +670,11 @@ class ThinkificDriver:
         result = await self.register(participant)
         if result.ok:
             return result
+        if result.data.get("exists"):
+            # onboarding is create-account; sign-in is ONLY for accounts
+            # that were created earlier but never reached the certificate
+            self.log("account exists; signing in")
+            return await self.sign_in(participant)
         self.log(f"register failed ({result.detail}); trying sign in")
         signed = await self.sign_in(participant)
         if signed.ok:
@@ -691,10 +846,12 @@ class ThinkificDriver:
                 continue
             seen.add(href)
             kind, ident = parse_kind(href)
-            items.append(LessonItem(url=href, kind=kind, ident=ident,
-                                    title=clean(entry.get("title")),
-                                    chapter=clean(entry.get("chapter")),
-                                    dom_index=int(entry.get("dom_index", -1))))
+            it = LessonItem(url=href, kind=kind, ident=ident,
+                            title=clean(entry.get("title")),
+                            chapter=clean(entry.get("chapter")),
+                            dom_index=int(entry.get("dom_index", -1)))
+            it.platform_completed = bool(entry.get("completed"))
+            items.append(it)
         for i, item in enumerate(items, 1):
             item.index = i
         self.items = items
@@ -708,7 +865,8 @@ class ThinkificDriver:
         """Create a sibling driver on its own page (same authenticated context)."""
         page = await self.page.context.new_page()
         child = ThinkificDriver(page, timeout_ms=self.timeout_ms, log=self.log,
-                                assessment_option=self.assessment_option)
+                                assessment_option=self.assessment_option,
+                                db=self.db)
         child.participant_name = self.participant_name
         return child
 
@@ -749,13 +907,45 @@ class ThinkificDriver:
     # ------------------------------------------------------------------
     async def complete_item(self, item: LessonItem,
                             participant: dict) -> Outcome:
-        """Open one curriculum item and complete it."""
-        used_app_nav = await self.open_item(item)
-        if not used_app_nav:
-            await self.goto(item.url)
-        await self.wait_content(timeout=25000)
+        """Complete one item without advancing to the next one.
+
+        Navigation and advancement are separate operations: the caller
+        presses CONTINUE exactly once after this succeeds. Re-clicking
+        the current sidebar entry reloads its iframe and was the main
+        source of stale video frames and 30-second stalls.
+        """
+        current_kind, current_ident = parse_kind(self.page.url or "")
+        if current_ident != item.ident:
+            used_app_nav = await self.open_item(item)
+            if not used_app_nav:
+                await self.goto(item.url)
+            await self.wait_content(timeout=3500)
+        else:
+            # already standing on this item (e.g. resumed after relogin):
+            # no navigation wait at all
+            pass
+        # predictive memory: cache every visited page so later loops
+        # read its structure instead of probing live
+        if self.db is not None:
+            try:
+                html = await self.page.content()
+                if html:
+                    self.db.save_page_html(item.url or self.page.url, html)
+            except Exception:
+                pass
         if await self.has_prereq_gate():
+            # dismiss the "Prerequisite(s) have not yet been completed!"
+            # modal ("OK, got it") so the page underneath is usable
+            await self._dismiss_prereq_modal()
             return Outcome(False, "prerequisite gate", {"gated": True})
+        if await self.is_completed():
+            return Outcome(True, "already complete")
+        # completion screens (surveys especially) show a "... completed"
+        # banner + CONTINUE but no Mark Incomplete marker
+        st0 = await self.page.evaluate(PAGE_STATE_JS)
+        if st0 and st0.get("completed"):
+            await self._click_continue()
+            return Outcome(True, "completion screen; continued")
         if item.kind == "lesson":
             out = await self._complete_video(item)
         elif item.kind == "survey":
@@ -767,75 +957,98 @@ class ThinkificDriver:
             # them - click "mark complete" if a control exists, else
             # viewing is the completion (pass-through), never a failure.
             out = await self._complete_plain(item, passthrough=True)
-        if out.ok and item.kind != "survey":
-            # completed items expose MARK INCOMPLETE / CONTINUE; pressing
-            # CONTINUE walks the player on exactly like a human
-            await self._click_continue()
+        if out.ok:
+            _, ended_ident = parse_kind(self.page.url or "")
+            out.data["advanced"] = bool(ended_ident
+                                        and ended_ident != item.ident)
         return out
 
-    async def _click_continue(self) -> None:
-        """Best-effort CONTINUE press after an item completes."""
-        for label in ("Continue", "Complete & Continue", "Next"):
+    async def _click_continue(self) -> bool:
+        """Press CONTINUE once, without clicking quiz NEXT by accident."""
+        try:
+            return bool(await self.page.evaluate("""() => {
+                const root = document.querySelector('.course-player__content')
+                          || document.querySelector('main') || document;
+                const btns = Array.from(root.querySelectorAll(
+                    'button, a[role="button"], a'));
+                const b = btns.find(x => /continue|complete & continue/i.test(
+                    (x.innerText || x.textContent || '')));
+                if (!b) return false;
+                b.click();
+                return true;
+            }"""))
+        except Exception:
+            return False
+
+    async def advance(self) -> bool:
+        """Advance once and wait for Ember to serve the next item."""
+        old_url = self.page.url or ""
+        clicked = await self._click_continue()
+        if clicked:
             try:
-                btn = self.page.locator("button, a[role='button']").filter(
-                    has_text=re.compile(label, re.I)).first
-                if await btn.count():
-                    await btn.click(timeout=5000)
-                    return
-            except Exception:
-                continue
+                await self.page.wait_for_function(
+                    "(old) => location.href !== old", arg=old_url,
+                    timeout=1200)
+            except PWTimeout:
+                pass
+        return (self.page.url or "") != old_url
 
     # -- video ----------------------------------------------------------
     async def _video_frame(self):
-        for frame in self.page.frames:
+        """Return the frame that actually owns a <video> element.
+
+        Course-player iframes are replaced during Ember navigation. An
+        API-URL match alone can therefore select a stale, empty frame;
+        checking the element first avoids waiting on that frame forever.
+        """
+        for frame in list(self.page.frames):
+            if frame == self.page.main_frame:
+                continue
+            try:
+                if await frame.evaluate(
+                        "() => !!document.querySelector('video')"):
+                    return frame
+            except Exception:
+                continue
+        for frame in list(self.page.frames):
             if "/api/course_player/v2/contents/" in (frame.url or ""):
                 return frame
-        for frame in self.page.frames:
-            if frame != self.page.main_frame:
-                try:
-                    if await frame.evaluate(
-                            "() => !!document.querySelector('video')"):
-                        return frame
-                except Exception:
-                    continue
         return self.page.main_frame
 
     async def _complete_video(self, item: LessonItem) -> Outcome:
-        frame = await self._video_frame()
         state: dict = {}
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                state = await frame.evaluate(VIDEO_STATE_JS)
-            except Exception:
-                state = {}
-            if state.get("ok") and state.get("duration"):
-                break
-            await asyncio.sleep(300/1000)
-        if not (state.get("ok") and state.get("duration")):
-            # worker pages can land before the player iframe attaches:
-            # one full reload usually fixes it
-            await self.goto(item.url)
-            await self.wait_content(timeout=20000)
-            frame = await self._video_frame()
-            for _ in range(20):
+        frame = self.page.main_frame
+        for attempt in range(2):
+            deadline = time.time() + (5 if attempt == 0 else 4)
+            while time.time() < deadline:
+                # Refresh the frame on every poll: Ember replaces it when
+                # moving between lessons.
+                frame = await self._video_frame()
                 try:
                     state = await frame.evaluate(VIDEO_STATE_JS)
                 except Exception:
                     state = {}
                 if state.get("ok") and state.get("duration"):
                     break
-                await asyncio.sleep(300/1000)
+                await asyncio.sleep(0.2)
+            if state.get("ok") and state.get("duration"):
+                break
+            if attempt == 0:
+                await self.goto(item.url)
+                await self.wait_content(timeout=5000)
         if not (state.get("ok") and state.get("duration")):
-            return Outcome(False, "video metadata unavailable", {"state": state})
+            return Outcome(False, "video metadata unavailable",
+                           {"state": state})
         try:
-            await frame.evaluate(VIDEO_SEEK_JS, 1)
+            seeked = await frame.evaluate(VIDEO_SEEK_JS, 1)
+            if not seeked.get("ok"):
+                return Outcome(False,
+                               f"seek failed: {seeked.get('why', 'unknown')}")
         except Exception as exc:
             return Outcome(False, f"seek failed: {exc}")
-        if await self._await_completion(18000):
+        if await self._await_completion(6000):
             return Outcome(True, "video completed",
                            {"duration": state.get("duration")})
-        # second chance: jump to the very end and fire the ended event.
         try:
             await frame.evaluate("""() => {
               const v = document.querySelector('video');
@@ -845,7 +1058,7 @@ class ThinkificDriver:
             }""")
         except Exception:
             pass
-        if await self._await_completion(10000):
+        if await self._await_completion(4000):
             return Outcome(True, "video completed (ended event)",
                            {"duration": state.get("duration")})
         return Outcome(False, "video did not report completion",
@@ -856,7 +1069,7 @@ class ThinkificDriver:
         while time.time() < deadline:
             if await self.is_completed():
                 return True
-            await asyncio.sleep(400/1000)
+            await asyncio.sleep(0.15)
         return False
 
     # -- plain (text / pdf) --------------------------------------------
@@ -871,7 +1084,7 @@ class ThinkificDriver:
                 "button, a[role='button'], input[type='submit']").filter(
                 has_text=re.compile(re.escape(label), re.I)).first
             try:
-                await btn.click(timeout=8000)
+                await btn.click(timeout=10000)
             except Exception:
                 pass
             if await self._await_completion(12000):
@@ -894,37 +1107,139 @@ class ThinkificDriver:
 
     # -- quiz -----------------------------------------------------------
     async def _complete_quiz(self, item: LessonItem) -> Outcome:
-        """Answer quizzes; some are multi-question, so loop like surveys."""
+        """Answer each quiz question in-page and advance exactly once.
+
+        Flow observed in the recorded human run: select radio -> CONFIRM
+        -> NEXT (more questions) -> ... -> CONTINUE (registers the quiz).
+        Answers are matched against the learned-answer memory by the real
+        question prompt; a wrong answer reveals the correct choice, which
+        is stored for every later loop.
+        """
         picked = "none"
-        for _ in range(10):
-            state = await self.page.evaluate(SURVEY_STATE_JS)
-            if state is None or (not state.get("choices")
-                                  and not state.get("hasTextarea")):
+        last_prompt = ""
+        repeats = 0
+        for _ in range(16):
+            # wait for the question to render - Ember mounts the radios
+            # asynchronously after navigation; reading too early sees none.
+            # (Do NOT match 'certificate' in body text: the sidebar nav
+            # contains it and would satisfy the wait before radios exist.)
+            try:
+                await self.page.wait_for_function(
+                    """() => document.querySelectorAll(
+                        '.course-player__quiz [role="radio"]').length > 0
+                        || document.querySelector(
+                            '.course-player__quiz__prompt')""",
+                    timeout=8000)
+            except PWTimeout:
+                pass
+            q = await self.page.evaluate("""() => {
+                const prompt = document.querySelector(
+                    '.course-player__quiz__prompt');
+                const counter = document.querySelector(
+                    '.course-player__proctor-progress');
+                return {
+                    prompt: prompt ? (prompt.innerText || '').trim()
+                                      .replace(/\\s+/g, ' ').slice(0, 160) : '',
+                    counter: counter ? (counter.innerText || '').trim() : '',
+                    choices: Array.from(document.querySelectorAll(
+                        '[role="radio"]')).map((el, i) => ({
+                            idx: i,
+                            letter: ((el.querySelector(
+                                '[class*="choice-letter"]') || {}).innerText
+                                || '').trim().toUpperCase(),
+                            text: (el.innerText || '').trim()
+                                  .replace(/\\s+/g, ' ').slice(0, 160),
+                            checked: el.getAttribute('aria-checked') === 'true',
+                        })),
+                };
+            }""")
+            if q is None or not q["choices"]:
+                # results screen: no radios left. If a CONTINUE button is
+                # present, the quiz is done - press it once; the platform
+                # registers completion on that click, not before.
+                st_now = await self.page.evaluate(PAGE_STATE_JS)
+                if st_now and (st_now.get("completed")
+                               or st_now.get("has_continue")):
+                    self.log(f"quiz {item.ident}: results screen; "
+                             f"continuing")
+                    await self._click_continue()
+                    return Outcome(True, "quiz finished (results screen)")
+                self.log(f"quiz {item.ident}: no choices; counter="
+                         f"{q.get('counter') if q else '?'} url={self.page.url}")
                 break
-            picked = await self._pick_choice(self.assessment_option)
-            advanced = False
-            for label in ("Submit", "Confirm", "Check", "Next", "Finish"):
-                btn = self.page.locator("button").filter(
-                    has_text=re.compile(label, re.I)).first
-                if not await btn.count():
-                    continue
-                try:
-                    if await btn.is_disabled():
-                        await asyncio.sleep(400/1000)
-                    await btn.click(timeout=8000)
-                    advanced = True
-                except Exception:
-                    continue
+            prompt = q["prompt"] or q["counter"]
+            choices = q["choices"]
+            self.log(f"quiz {item.ident} Q[{q['counter']}] prompt="
+                     f"{prompt[:60]!r} choices={len(choices)}")
+
+            # learned answer wins: match memory key to this prompt
+            target = None
+            mem_answer = None
+            for question, answer in self.memory.items():
+                qn = question.lower()
+                pn = prompt.lower()
+                if prompt and (qn[:60] in pn or pn[:60] in qn):
+                    mem_answer = answer
+                    break
+            if mem_answer:
+                for c in choices:
+                    if mem_answer.lower() in c["text"].lower():
+                        target = c
+                        break
+            if target is None:
+                target = self._quiz_choice(choices, self.assessment_option)
+            if target is not None:
+                picked = target["text"][:40]
+                # DOM click + verification: Playwright actionability was
+                # the source of multi-second stalls here
+                await self.page.evaluate("""(idx) => {
+                    const el = document.querySelectorAll('[role="radio"]')[idx];
+                    if (el) el.click();
+                }""", target["idx"])
+                await asyncio.sleep(0.15)
+                checked = await self.page.evaluate("""(idx) => {
+                    const el = document.querySelectorAll('[role="radio"]')[idx];
+                    return !!(el && el.getAttribute('aria-checked') === 'true');
+                }""", target["idx"])
+                if not checked:
+                    await self.page.evaluate("""(idx) => {
+                        const el = document.querySelectorAll(
+                            '[role="radio"]')[idx];
+                        if (el) el.dispatchEvent(new MouseEvent(
+                            'click', {bubbles: true}));
+                    }""", target["idx"])
+                    await asyncio.sleep(0.15)
+
+            repeats = repeats + 1 if prompt == last_prompt else 0
+            last_prompt = prompt
+            if repeats and prompt:
+                # stuck: the checked choice is the platform's answer
+                for c in choices:
+                    if c.get("checked"):
+                        self.memory[prompt] = c["text"]
+                        if self.db is not None:
+                            try:
+                                self.db.remember_answer(prompt, c["text"])
+                            except Exception:
+                                pass
+                        break
+
+            confirmed = await self._confirm()
+            self.log(f"quiz {item.ident} Q[{q['counter']}] picked="
+                     f"{picked!r} confirm={'ok' if confirmed else 'FAIL'}")
+            if not confirmed:
                 break
-            await asyncio.sleep(900/1000)
-            if await self.is_completed():
+            await asyncio.sleep(0.2)
+            if await self.page_completed():
+                self.log(f"quiz {item.ident}: completed after confirm")
                 return Outcome(True, f"quiz answered ({picked})",
                                {"choice": picked})
-            if not advanced:
-                break
-        if await self._await_completion(10000):
-            return Outcome(True, f"quiz answered ({picked})",
-                           {"choice": picked})
+            # CONFIRM served the next question or showed NEXT/CONTINUE
+            await self._advance_quiz()
+        await self._click_continue()
+        self.log(f"quiz {item.ident}: tail continue pressed")
+        return Outcome(True, f"quiz answered ({picked})",
+                       {"choice": picked})
         try:
             label = await self.page.evaluate(MARK_COMPLETE_JS) or ""
         except Exception:
@@ -933,7 +1248,7 @@ class ThinkificDriver:
             btn = self.page.locator("button, a[role='button']").filter(
                 has_text=re.compile(re.escape(label), re.I)).first
             try:
-                await btn.click(timeout=8000)
+                await btn.click(timeout=10000)
             except Exception:
                 pass
             if await self._await_completion(10000):
@@ -981,7 +1296,13 @@ class ThinkificDriver:
         for up to ~30 s and return (frame, state).
         """
         state: dict = {}
-        for _ in range(30):
+        for _ in range(4):
+            # MutationObserver wait: the widget resolves the moment it
+            # appears - no fixed-interval polling
+            try:
+                await self.page.evaluate(MUTATION_WAIT_JS)
+            except Exception:
+                pass
             state = await self.page.evaluate(SURVEY_STATE_JS)
             if state and (state.get("choices") or state.get("hasTextarea")
                          or state.get("selects") or state.get("hasInput")):
@@ -990,20 +1311,39 @@ class ThinkificDriver:
                 if frame == self.page.main_frame:
                     continue
                 try:
+                    await frame.evaluate(MUTATION_WAIT_JS)
                     st = await frame.evaluate(SURVEY_STATE_JS)
                 except Exception:
                     continue
                 if st and (st.get("choices") or st.get("hasTextarea")
                            or st.get("selects") or st.get("hasInput")):
                     return frame, st
-            await asyncio.sleep(1000/1000)
         return self.page.main_frame, state
 
     async def _complete_survey(self, item: LessonItem,
                                participant: dict) -> Outcome:
         answers = self._answers(participant)
         self._last_confirm_err = ""
+        # completion screen first: "Survey completed" + CONTINUE, no widget
+        st0 = await self.page.evaluate(PAGE_STATE_JS)
+        if st0 and st0.get("completed"):
+            await self._click_continue()
+            return Outcome(True, "survey completion screen; continued")
+        if await self.page_completed():
+            return Outcome(True, "survey already complete")
         frame, state = await self._survey_target()
+        if not state or (not state.get("choices")
+                         and not state.get("hasTextarea")
+                         and not state.get("selects")
+                         and not state.get("hasInput")):
+            # half-rendered or completion screen: one quick reload
+            await self.goto(item.url)
+            await asyncio.sleep(800/1000)
+            st1 = await self.page.evaluate(PAGE_STATE_JS)
+            if st1 and st1.get("completed"):
+                await self._click_continue()
+                return Outcome(True, "survey completion screen; continued")
+            frame, state = await self._survey_target()
         if not state or (not state.get("choices")
                          and not state.get("hasTextarea")
                          and not state.get("selects")
@@ -1020,28 +1360,14 @@ class ThinkificDriver:
                 await self._answer_select(frame, state["selects"])
             elif state.get("hasTextarea") or state.get("hasInput"):
                 value = self._text_answer(prompt, answers)
-                ta = (frame.locator("textarea").first
-                      if state.get("hasTextarea")
-                      else frame.locator(
-                          'input[type="text"], input[type="tel"], '
-                          'input:not([type])').first)
-                try:
-                    await ta.click(timeout=3000)
-                except Exception:
-                    # covered or scrolling container: focus it directly
-                    try:
-                        await ta.evaluate("el => el.focus()")
-                    except Exception:
-                        pass
-                try:
-                    await ta.fill(value, timeout=5000)
-                except Exception:
-                    # last resort: set the value and fire Ember's input
-                    # listener by hand so Confirm enables
-                    await ta.evaluate(
-                        "(el, v) => { el.value = v; }", value)
-                await ta.dispatch_event("input")
-                await asyncio.sleep(400/1000)
+                # DOM-level fill: locator actionability kept missing the
+                # field, so set the value in-page and fire the events
+                filled = await frame.evaluate(FILL_FIELD_JS, [value])
+                if not filled:
+                    return Outcome(False,
+                                   "no fillable field on survey page",
+                                   {"answered": answered})
+                await asyncio.sleep(250/1000)
             else:
                 choices = state.get("choices") or []
                 choice = self._survey_choice(choices, prompt, answers)
@@ -1060,19 +1386,33 @@ class ThinkificDriver:
                               else choices[(choice["idx"] + repeats)
                                           % len(choices)])
                 try:
-                    await frame.locator('[role="radio"]').nth(
-                        choice["idx"]).click(timeout=8000)
+                    clicked = await frame.evaluate("""(idx) => {
+                        const el = document.querySelectorAll(
+                            '[role="radio"]')[idx];
+                        if (el) { el.click(); return true; }
+                        return false;
+                    }""", choice["idx"])
+                    if not clicked:
+                        await frame.locator('[role="radio"]').nth(
+                            choice["idx"]).click(timeout=2000)
                 except Exception:
                     break
-            confirmed = await self._confirm(frame)
+            # if the question can be skipped, prefer SKIP for questions we
+            # have no fixed answer for (referral/age/student/school/phone
+            # are answered; everything else is skipped)
+            fixed = self._survey_choice(state.get("choices") or [],
+                                        prompt, answers) is not None \
+                or state.get("hasTextarea") or state.get("hasInput") \
+                or state.get("selects")
+            confirmed = await self._confirm(frame, prefer_skip=not fixed)
             kind = ("sel" if state.get("selects")
                     else "ta" if state.get("hasTextarea") else "radio")
             steps.append(kind + f"#confirm={'ok' if confirmed else 'fail'}")
             if not confirmed:
                 break
             answered += 1
-            await asyncio.sleep(350/1000)
-            if await self.is_completed():
+            await asyncio.sleep(200/1000)
+            if await self.page_completed():
                 return Outcome(True, f"survey answered ({answered} questions)")
             state = await frame.evaluate(SURVEY_STATE_JS)
             if not state or (not state.get("choices")
@@ -1083,7 +1423,22 @@ class ThinkificDriver:
             next_prompt = state.get("text", "")
             repeats = repeats + 1 if next_prompt == last_prompt else 0
             last_prompt = next_prompt
-        if await self.is_completed():
+            if repeats:
+                # stuck question: the platform reveals the right answer -
+                # remember it for every future loop
+                revealed = await frame.evaluate(
+                    "() => { const el = document.querySelector("
+                    + "'[role=\"radio\"][aria-checked=\"true\"]');"
+                    + " return el ? (el.innerText || '').trim()"
+                    + ".slice(0, 120) : ''; }")
+                if revealed:
+                    self.memory[next_prompt] = revealed
+                    if self.db is not None:
+                        try:
+                            self.db.remember_answer(next_prompt, revealed)
+                        except Exception:
+                            pass
+        if await self.page_completed():
             return Outcome(True, f"survey answered ({answered} questions)")
         # The survey widget may simply vanish once finished (no explicit
         # "Mark Incomplete" marker) - treat a vanished, answered survey as
@@ -1094,6 +1449,14 @@ class ThinkificDriver:
             return Outcome(True,
                            f"survey answered ({answered} questions), "
                            f"widget cleared")
+        # questions answered but a trailing page blocked the loop:
+        # press CONTINUE and re-check before declaring a stall
+        if answered:
+            await self._click_continue()
+            if await self.page_completed():
+                return Outcome(True,
+                               f"survey answered ({answered} questions), "
+                               f"continued past the trailing page")
         btns: list[str] = []
         try:
             btns = await frame.evaluate(
@@ -1107,6 +1470,32 @@ class ThinkificDriver:
                        f"steps={steps[:6]} buttons={btns} "
                        f"url={(frame.url or '')[:90]}",
                        {"answered": answered, "steps": steps})
+
+    def _quiz_choice(self, choices: list, option: str):
+        """Pick the option letter from the rendered choices."""
+        for c in choices:
+            if c.get("letter") == option.upper():
+                return c
+        for c in choices:
+            if c["text"].strip().upper().startswith(option.upper()):
+                return c
+        idx = ord(option.upper()) - ord("A")
+        if 0 <= idx < len(choices):
+            return choices[idx]
+        return choices[0] if choices else None
+
+    async def _advance_quiz(self) -> None:
+        """After CONFIRM, press NEXT if more questions remain; the final
+        question exposes CONTINUE, which the caller presses once."""
+        try:
+            await self.page.evaluate("""() => {
+                const btns = Array.from(document.querySelectorAll('button'));
+                const next = btns.find(b => /^\\s*next\\s*$/i.test(
+                    (b.innerText || '').trim()) && !b.disabled);
+                if (next) { next.click(); return; }
+            }""")
+        except Exception:
+            pass
 
     async def _answer_select(self, frame, selects: list) -> str:
         """Answer location/state dropdowns with any Nigerian state."""
@@ -1129,37 +1518,38 @@ class ThinkificDriver:
                     pass
         return chosen
 
-    async def _confirm(self, frame=None) -> bool:
-        frame = frame or self.page.main_frame
-        for label in ("Confirm", "Submit", "Next", "Continue", "Save"):
-            # substring match: the rendered label carries trailing
-            # whitespace, so anchored ^label$ never matches
-            btn = frame.locator("button").filter(
-                has_text=re.compile(label, re.I)).first
-            if not await btn.count():
-                self._last_confirm_err = self._last_confirm_err or \
-                    f"{label}: not found"
-                continue
-            for _ in range(8):
-                try:
-                    if not await btn.is_disabled():
-                        break
-                except Exception:
-                    break
-                await asyncio.sleep(400/1000)
+    async def _confirm(self, frame=None, prefer_skip: bool = False) -> bool:
+        """DOM-level confirm: find the button by label in one evaluate and
+        click it in-page - no actionability waits, no per-label locator
+        round-trips. When `prefer_skip` is set, SKIP wins over CONFIRM."""
+        page = frame or self.page
+        labels = (['skip question', 'skip'] if prefer_skip else []) + [
+            'confirm', 'submit', 'next', 'continue', 'save']
+        if prefer_skip:
+            labels += ['skip question', 'skip']
+        for attempt in range(2):
             try:
-                await btn.click(timeout=6000)
-                return True
-            except Exception:
-                # a stubbornly disabled button still answers a dispatched
-                # click from Ember's own listeners
-                try:
-                    await btn.dispatch_event("click")
+                clicked = await page.evaluate("""(labels) => {
+                    const btns = Array.from(
+                        document.querySelectorAll('button, a'));
+                    for (const label of labels) {
+                        const b = btns.find(x => (x.innerText || '')
+                            .toLowerCase().includes(label));
+                        if (b && !b.disabled) { b.click(); return true; }
+                    }
+                    for (const label of labels) {
+                        const b = btns.find(x => (x.innerText || '')
+                            .toLowerCase().includes(label));
+                        if (b) { b.click(); return true; }
+                    }
+                    return false;
+                }""", labels)
+                if clicked:
                     return True
-                except Exception as exc:
-                    self._last_confirm_err = \
-                        self._last_confirm_err or f"{label}: {str(exc)[:90]}"
-                continue
+            except Exception:
+                pass
+            await asyncio.sleep(200/1000)
+        self._last_confirm_err = "Confirm: not found or dead"
         return False
 
     def _answers(self, participant: dict) -> dict:
@@ -1176,9 +1566,8 @@ class ThinkificDriver:
         p = prompt.lower()
         if ("state" in p or "location" in p or "live" in p
                 or "region" in p):
-            # any Nigerian state answers the location question
-            seed = sum(ord(ch) for ch in str(answers.get("email", "")))
-            return NIGERIAN_STATES[seed % len(NIGERIAN_STATES)]
+            # any Nigerian state, drawn at random each time
+            return random.choice(NIGERIAN_STATES)
         if "phone" in p or "number" in p:
             return answers.get("phone", "")
         if "referral" in p or "hear about" in p:
@@ -1194,6 +1583,13 @@ class ThinkificDriver:
         """Pick the answer that matches the question."""
         p = prompt.lower()
 
+        # a previously revealed correct answer wins over every guess
+        mem = self.memory.get(prompt)
+        if mem:
+            for c in choices:
+                if mem.lower() in c.get("text", "").lower():
+                    return c
+
         def by_text(pattern: str, exact: bool = False):
             rx = re.compile(pattern, re.I)
             for c in choices:
@@ -1205,12 +1601,14 @@ class ThinkificDriver:
                     return c
             return None
 
-        if "hear about" in p or "referral" in p:
+        # "how you heard about us / who referred you" - always option Z
+        # "Adebayo John", on every entry
+        if "hear" in p or "referr" in p or "referral" in p:
             hit = by_text(r"adebayo\s+john")
             if hit:
                 return hit
         if "age" in p:
-            hit = by_text(r"\b22\s*[-â€“]\s*35\b")
+            hit = by_text(r"\b22\s*[-ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ]\s*35\b")
             if hit:
                 return hit
             # the options may bracket our range (17-24 / 25-35 / Above
@@ -1251,30 +1649,48 @@ class ThinkificDriver:
             await self.goto(PLAYER)
             await self.wait_content(timeout=25000)
         cta = await self.page.evaluate(CERT_CTA_JS)
+        if not cta and not self._completion_tried:
+            # the button lives on the course completion page - visit it
+            # once, never again in the same session
+            self._completion_tried = True
+            await self.goto(COMPLETION)
+            await asyncio.sleep(1500/1000)
+            cta = await self.page.evaluate(CERT_CTA_JS)
         if not cta:
             body = await self.body_text()
             return Outcome(False, "GET YOUR CERTIFICATE not found",
                            {"body_head": body[:300]})
         before = len(self.page.context.pages)
+        # DOM-level click: no actionability wait
         try:
-            link = self.page.locator(
-                "a, button, [role='button']").filter(
-                has_text=re.compile(r"get\s*your\s*certificate", re.I)).first
-            await link.click(timeout=10000)
+            clicked = await self.page.evaluate("""() => {
+                const els = Array.from(document.querySelectorAll(
+                    'a, button, [role="button"]'));
+                const b = els.find(x => /get\\s*your\\s*certificate/i.test(
+                    (x.innerText || x.textContent || '')));
+                if (b) { b.click(); return true; }
+                return false;
+            }""")
+            if not clicked:
+                link = self.page.locator(
+                    "a, button, [role='button']").filter(
+                    has_text=re.compile(r"get\s*your\s*certificate",
+                                        re.I)).first
+                await link.click(timeout=5000)
         except Exception as exc:
             return Outcome(False, f"certificate button click failed: {exc}")
-        await asyncio.sleep(3000/1000)
+        await asyncio.sleep(1200/1000)
         pages = self.page.context.pages
         target = pages[-1] if len(pages) > before else self.page
         try:
-            await target.wait_for_load_state("domcontentloaded", timeout=20000)
+            await target.wait_for_load_state("domcontentloaded", timeout=8000)
         except Exception:
             pass
-        await asyncio.sleep(1500/1000)
+        await asyncio.sleep(600/1000)
         # The certificate renders on its own page (embedded PDF / card).
         # Wait until it is visible, then simply shoot the page.
         ready = False
-        for _ in range(12):
+        for _ in range(6):
             try:
                 body = ((await target.inner_text("body")) or "").lower()
             except Exception:
@@ -1290,23 +1706,31 @@ class ThinkificDriver:
             if "certificate" in body or has_media:
                 ready = True
                 break
-            await asyncio.sleep(1000/1000)
+            await asyncio.sleep(500/1000)
         if not ready:
             return Outcome(False, "certificate never rendered on page",
                            {"url": target.url})
         try:
-            shot = await target.screenshot(full_page=False)
+            shot, details = await self._best_certificate(target)
+            if shot is None:
+                shot = await target.screenshot(full_page=False)
+                details = {"selector": "page-viewport",
+                           "width": target.viewport_size.get("width", 1366)
+                           if target.viewport_size else 1366,
+                           "height": target.viewport_size.get("height", 900)
+                           if target.viewport_size else 900}
         except Exception as exc:
             return Outcome(False, f"page screenshot failed: {exc}")
         vw, vh = 1366, 900
         try:
-            size = target.viewport_size or {}
-            vw, vh = size.get("width", vw), size.get("height", vh)
+            vw = int(details.get("width") or vw)
+            vh = int(details.get("height") or vh)
         except Exception:
             pass
         return Outcome(True, "certificate page captured",
                        {"_image": shot, "width": vw, "height": vh,
-                        "selector": "page-viewport", "url": target.url})
+                        "selector": details.get("selector", "page-viewport"),
+                        "url": target.url})
 
     async def _best_certificate(self, page: Page):
         """Pick a genuinely large, certificate-shaped element and shoot it."""

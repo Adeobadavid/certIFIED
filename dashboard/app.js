@@ -8,7 +8,14 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 async function api(path, options) {
   const res = await fetch(path, Object.assign(
     { headers: { "Content-Type": "application/json" } }, options || {}));
-  if (!res.ok) throw new Error(`${path} -> ${res.status}`);
+  if (!res.ok) {
+    let detail = `${path} -> ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body.message) detail = body.message;
+    } catch {}
+    throw new Error(detail);
+  }
   const ct = res.headers.get("Content-Type") || "";
   return ct.includes("json") ? res.json() : res.text();
 }
@@ -68,13 +75,22 @@ async function refreshStatus() {
 }
 
 /* ------------------------------ sessions --------------------------- */
+let sessionFilter = "all";
+
 async function refreshSessions() {
   let rows;
-  try { rows = await api("/api/sessions?limit=200"); } catch { return; }
+  try { rows = await api("/api/sessions?limit=500"); } catch { return; }
+  if (sessionFilter === "completed")
+    rows = rows.filter((r) => r.status === "completed");
+  else if (sessionFilter === "active")
+    rows = rows.filter((r) => ["running", "pending", "paused"]
+      .includes(r.status));
+  else if (sessionFilter === "failed")
+    rows = rows.filter((r) => r.status === "failed");
   const tbody = $("#sessions-table tbody");
   if (!rows.length) {
     tbody.innerHTML =
-      '<tr><td colspan="9" class="empty-note">No sessions yet — press Start.</td></tr>';
+      '<tr><td colspan="9" class="empty-note">No sessions in this view — press Start.</td></tr>';
     return;
   }
   tbody.innerHTML = rows.map((r) => `
@@ -214,14 +230,19 @@ $("#btn-start").addEventListener("click", async () => {
   const body = {
     sessions: Number($("#cfg-sessions").value) || 5,
     interval_seconds: Number($("#cfg-interval").value) || 0,
+    parallel: Math.min(10, Math.max(1, Number($("#cfg-parallel").value) || 1)),
     scenario: $("#cfg-scenario").value,
   };
-  const res = await api("/api/start", { method: "POST",
-    body: JSON.stringify(body) });
-  notify(res.ok
-    ? `Batch ${res.batch_id} started with ${res.sessions} session(s).`
-    : res.message || "Start failed", res.ok ? "ok" : "bad");
-  refreshStatus();
+  try {
+    const res = await api("/api/start", { method: "POST",
+      body: JSON.stringify(body) });
+    notify(res.ok
+      ? `Batch ${res.batch_id} started with ${res.sessions} session(s).`
+      : res.message || "Start failed", res.ok ? "ok" : "bad");
+    await refreshStatus();
+  } catch (err) {
+    notify(err.message || "Could not start batch", "bad");
+  }
 });
 $("#btn-pause").addEventListener("click", async () => {
   const res = await api("/api/pause", { method: "POST" });
@@ -243,6 +264,20 @@ $("#btn-retry").addEventListener("click", async () => {
   notify(`Requeued ${res.requeued} failed session(s).`, "ok");
   refreshStatus(); refreshSessions();
 });
+$("#btn-cleanup").addEventListener("click", async () => {
+  try {
+    const res = await api("/api/cleanup", { method: "POST", body: "{}" });
+    notify("Cleanup done: failed loops requeued, errors cleared.", "ok");
+  } catch (e) { notify(e.message, "bad"); }
+  refreshStatus(); refreshSessions(); refreshErrors();
+});
+$$("#session-filter .chip").forEach((chip) =>
+  chip.addEventListener("click", () => {
+    $$("#session-filter .chip").forEach((c) => c.classList.remove("active"));
+    chip.classList.add("active");
+    sessionFilter = chip.dataset.filter;
+    refreshSessions();
+  }));
 
 /* -------------------------------- tabs ----------------------------- */
 $$(".tab").forEach((tab) => tab.addEventListener("click", () => {
@@ -305,6 +340,7 @@ $("#btn-save-config").addEventListener("click", async () => {
   await api("/api/config", { method: "PUT", body: JSON.stringify(patch) });
   $("#cfg-sessions").value = patch.batch.sessions_per_batch;
   $("#cfg-interval").value = patch.batch.interval_seconds;
+  if ($("#cfg-parallel")) $("#cfg-parallel").value = patch.batch.parallel || 1;
   $("#config-saved").textContent = "Saved ✓";
   setTimeout(() => { $("#config-saved").textContent = ""; }, 3000);
 });

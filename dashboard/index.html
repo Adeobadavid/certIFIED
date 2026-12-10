@@ -59,6 +59,9 @@
         <label>Interval (seconds)
           <input type="number" id="cfg-interval" min="0" max="3600" value="0" />
         </label>
+        <label>Parallel browsers
+          <input type="number" id="cfg-parallel" min="1" max="10" value="5" />
+        </label>
         <label>Scenario
           <select id="cfg-scenario">
             <option value="default">Default (Option B)</option>
@@ -75,6 +78,7 @@
         <button id="btn-resume" class="btn" disabled>⏵ Resume</button>
         <button id="btn-stop" class="btn btn-danger" disabled>⏹ Stop</button>
         <button id="btn-retry" class="btn btn-outline">↻ Retry Failed</button>
+        <button id="btn-cleanup" class="btn btn-outline">🧹 Cleanup</button>
       </div>
       <div id="notice" class="notice hidden"></div>
     </section>
@@ -92,6 +96,15 @@
 
     <section id="tab-sessions" class="tab-panel active">
       <div class="card table-wrap">
+        <div class="panel-head">
+          <h2>Sessions</h2>
+          <div class="filter-row" id="session-filter">
+            <button class="chip active" data-filter="all">All</button>
+            <button class="chip" data-filter="completed">Successful</button>
+            <button class="chip" data-filter="active">Active</button>
+            <button class="chip" data-filter="failed">Failed</button>
+          </div>
+        </div>
         <table id="sessions-table">
           <thead><tr>
             <th>Session ID</th><th>Batch</th><th>Participant</th>
