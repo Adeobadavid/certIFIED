@@ -352,8 +352,20 @@ class CourseWorkflow:
                 st = None
 
             if st and st.get("manual_finish"):
-                return StageResult("complete_lessons", "skipped",
-                                   "Final course steps handed to the participant")
+                # End-of-course screens (congratulations / completion):
+                # press Complete & Continue ONCE and keep going - only a
+                # visible GET YOUR CERTIFICATE button ends the chain.
+                if st.get("certificate_cta"):
+                    return StageResult("complete_lessons", "skipped",
+                                       "GET YOUR CERTIFICATE shown; "
+                                       "handing to certificate stage")
+                clicked = await driver._click_continue()
+                self.db.log(
+                    "end-of-course screen: pressed Complete & Continue"
+                    if clicked else "end-of-course screen: no continue button",
+                    session_id=self.session.get("session_id"))
+                await asyncio.sleep(0.5)
+                continue
             if self.items and completed_count() == len(self.items):
                 break
             if st and st.get("completed") and st.get("has_continue"):
@@ -389,9 +401,9 @@ class CourseWorkflow:
                                        f"navigation recovery: {exc}")
                 continue
 
-            if item.is_final_survey:
-                return StageResult("complete_lessons", "skipped",
-                                   "Final survey handed to the participant")
+            # the final "Let's hear from you" survey is answered like any
+            # other survey - skipping it leaves the last module at 0/3
+            # and blocks the certificate
             ident = item.ident
             prev = self.item_results.get(ident)
             if prev is not None:
