@@ -1,0 +1,171 @@
+async def _complete_survey(self, item: LessonItem,
+                               participant: dict) -> Outcome:
+        answers = self._answers(participant)
+        self._last_confirm_err = ""
+        # completion screen first: "Survey completed" + CONTINUE, no widget
+        st0 = await self.page.evaluate(PAGE_STATE_JS)
+        if st0 and st0.get("completed"):
+            await self._click_continue()
+            return Outcome(True, "survey completion screen; continued")
+        if await self.page_completed():
+            return Outcome(True, "survey already complete")
+        frame, state = await self._survey_target()
+        if not state or (not state.get("choices")
+                         and not state.get("hasTextarea")
+                         and not state.get("selects")
+                         and not state.get("hasInput")):
+            # Allow the existing survey widget to finish rendering.
+            await asyncio.sleep(800/1000)
+            st1 = await self.page.evaluate(PAGE_STATE_JS)
+            if st1 and st1.get("completed"):
+                await self._click_continue()
+                return Outcome(True, "survey completion screen; continued")
+            frame, state = await self._survey_target()
+        if not state or (not state.get("choices")
+                         and not state.get("hasTextarea")
+                         and not state.get("selects")
+                         and not state.get("hasInput")):
+            return Outcome(False, "survey widget never rendered")
+        answered = 0
+        steps: list[str] = []
+        last_prompt = ""
+        repeats = 0
+        for q in range(20):
+            prompt = state.get("text", "")
+            progress = state.get("progress") or ""
+            if self.db is not None:
+                self.db.log(
+                    f"survey q{answered + 1} {progress} prompt={prompt[:60]!r}")
+            if state.get("selects"):
+                # location/state dropdowns: any Nigerian state answers
+                await self._answer_select(frame, state["selects"])
+            elif state.get("hasTextarea") or state.get("hasInput"):
+                value = self._text_answer(prompt, answers)
+                # DOM-level fill: locator actionability kept missing the
+                # field, so set the value in-page and fire the events
+                filled = await frame.evaluate(FILL_FIELD_JS, [value])
+                if not filled:
+                    return Outcome(False,
+                                   "no fillable field on survey page",
+                                   {"answered": answered})
+                await asyncio.sleep(250/1000)
+            else:
+                choices = state.get("choices") or []
+                choice = self._survey_choice(choices, prompt, answers)
+                if choice is None:
+                    # unknown question: answer cyclically - a wrong
+                    # answer sticks and reveals the right one on retry
+                    choice = (choices[repeats % len(choices)]
+                              if choices else None)
+                    if choice is None:
+                        break
+                # a wrong answer sticks on the same question and the
+                # survey reveals the right one - adapt and re-answer
+                if repeats:
+                    checked = [c for c in choices if c.get("checked")]
+                    choice = (checked[0] if checked
+                              else choices[(choice["idx"] + repeats)
+                                          % len(choices)])
+                try:
+                    clicked = await frame.evaluate("""(idx) => {
+                        const el = document.querySelectorAll(
+                            '[role="radio"]')[idx];
+                        if (el) { el.click(); return true; }
+                        return false;
+                    }""", choice["idx"])
+                    if not clicked:
+                        await frame.locator('[role="radio"]').nth(
+                            choice["idx"]).click(timeout=2000)
+                except Exception:
+                    break
+            # NEVER skip a survey question: skipping leaves the survey
+            # incomplete and gates the whole course. Always answer (fixed
+            # answer when known, first choice otherwise) and CONFIRM.
+            fixed = self._survey_choice(state.get("choices") or [],
+                                        prompt, answers) is not None \
+                or state.get("hasTextarea") or state.get("hasInput") \
+                or state.get("selects")
+            confirmed = await self._confirm(frame, prefer_skip=False)
+            kind = ("sel" if state.get("selects")
+                    else "ta" if state.get("hasTextarea") else "radio")
+            # verify the click actually advanced the question: the radio
+            # must be checked AND (for the final question) the confirm may
+            # turn into CONTINUE - check the prompt moved or page completed
+            steps.append(kind + f"#confirm={'ok' if confirmed else 'fail'}")
+            if not confirmed:
+                break
+            answered += 1
+            await asyncio.sleep(200/1000)
+            if await self.page_completed():
+                return Outcome(True, f"survey answered ({answered} questions)")
+            state = await frame.evaluate(SURVEY_STATE_JS)
+            if not state or (not state.get("choices")
+                             and not state.get("hasTextarea")
+                             and not state.get("selects")
+                             and not state.get("hasInput")):
+                # widget vanished after the last answer = survey done
+                break
+            # final question (e.g. 7/7): CONFIRM may become CONTINUE on the
+            # completion screen - page completion confirms the last answer
+            if await self.page_completed():
+                return Outcome(True, f"survey answered ({answered} questions,"
+                                     f" final question confirmed)")
+            next_prompt = state.get("text", "")
+            if next_prompt == last_prompt:
+                # same question still showing: re-answer it (a wrong answer
+                # reveals the correct one), then continue the progression
+                repeats += 1
+                if repeats >= 3:
+                    break
+            else:
+                repeats = 0
+            last_prompt = next_prompt
+            if repeats:
+                # stuck question: the platform reveals the right answer -
+                # remember it for every future loop
+                revealed = await frame.evaluate(
+                    "() => { const el = document.querySelector("
+                    + "'[role=\"radio\"][aria-checked=\"true\"]');"
+                    + " return el ? (el.innerText || '').trim()"
+                    + ".slice(0, 120) : ''; }")
+                if revealed:
+                    self.memory[next_prompt] = revealed
+                    if self.db is not None:
+                        try:
+                            self.db.remember_answer(next_prompt, revealed)
+                        except Exception:
+                            pass
+        if await self.page_completed():
+            return Outcome(True, f"survey answered ({answered} questions)")
+        # The survey widget may simply vanish once finished (no explicit
+        # "Mark Incomplete" marker) - treat a vanished, answered survey as
+        # complete.
+        final = await self.page.evaluate(SURVEY_STATE_JS)
+        if answered and (not final or (not final.get("choices")
+                                       and not final.get("hasTextarea"))):
+            return Outcome(True,
+                           f"survey answered ({answered} questions), "
+                           f"widget cleared")
+        # questions answered but a trailing page blocked the loop:
+        # press CONTINUE and re-check before declaring a stall
+        if answered:
+            await self._click_continue()
+            if await self.page_completed():
+                return Outcome(True,
+                               f"survey answered ({answered} questions), "
+                               f"continued past the trailing page")
+        btns: list[str] = []
+        try:
+            btns = await frame.evaluate(
+                "() => Array.from(document.querySelectorAll('button'))"
+                ".map(b => (b.innerText || '').trim()).slice(0, 8)")
+        except Exception:
+            pass
+        return Outcome(False,
+                       f"survey stalled after {answered} questions "
+                       f"({self._last_confirm_err or 'no progress'}) "
+                       f"steps={steps[:6]} buttons={btns} "
+                       f"url={(frame.url or '')[:90]}",
+                       {"answered": answered, "steps": steps})
+
+    

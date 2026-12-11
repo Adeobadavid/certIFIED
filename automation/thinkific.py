@@ -1434,16 +1434,7 @@ class ThinkificDriver:
             confirmed = await self._confirm(frame, prefer_skip=not fixed)
             kind = ("sel" if state.get("selects")
                     else "ta" if state.get("hasTextarea") else "radio")
-            # verify the click actually advanced the question: the radio
-            # must be checked AND (for the final question) the confirm may
-            # turn into CONTINUE - check the prompt moved or page completed
-            state_after = await frame.evaluate(SURVEY_STATE_JS) if confirmed else None
-            advanced = bool(state_after and (
-                (state_after.get("text", "") != prompt)
-                or state_after.get("progress") != progress
-                or await self.page_completed()))
-            steps.append(kind + f"#confirm={'ok' if confirmed else 'fail'}"
-                         + f"#advanced={'ok' if advanced else 'no'}")
+            steps.append(kind + f"#confirm={'ok' if confirmed else 'fail'}")
             if not confirmed:
                 break
             answered += 1
@@ -1455,23 +1446,9 @@ class ThinkificDriver:
                              and not state.get("hasTextarea")
                              and not state.get("selects")
                              and not state.get("hasInput")):
-                # widget vanished after the last answer = survey done
                 break
-            # final question (e.g. 7/7): CONFIRM may become CONTINUE on the
-            # completion screen - if the prompt/progress did not advance but
-            # the page now shows completion, the last answer took effect
-            if not advanced and await self.page_completed():
-                return Outcome(True, f"survey answered ({answered} questions,"
-                                     f" final question confirmed)")
             next_prompt = state.get("text", "")
-            if not advanced:
-                # same question still showing: re-answer it (wrong answer
-                # reveals the correct one), then continue the progression
-                repeats += 1
-                if repeats >= 3:
-                    break
-            else:
-                repeats = 0
+            repeats = repeats + 1 if next_prompt == last_prompt else 0
             last_prompt = next_prompt
             if repeats:
                 # stuck question: the platform reveals the right answer -
