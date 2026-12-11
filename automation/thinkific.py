@@ -1458,7 +1458,17 @@ class ThinkificDriver:
             confirmed = await self._confirm(frame, prefer_skip=not fixed)
             kind = ("sel" if state.get("selects")
                     else "ta" if state.get("hasTextarea") else "radio")
-            steps.append(kind + f"#confirm={'ok' if confirmed else 'fail'}")
+            # verify progression: the question counter ("N OF 7") or the
+            # prompt must advance after CONFIRM, otherwise re-answer
+            state_after = await frame.evaluate(SURVEY_STATE_JS) if confirmed else None
+            prog_before = state.get("progress") or ""
+            prog_after = (state_after or {}).get("progress") or ""
+            advanced = bool(confirmed and state_after and (
+                prog_after != prog_before
+                or (state_after.get("text", "") != prompt)
+                or await self.page_completed()))
+            steps.append(kind + f"#confirm={'ok' if confirmed else 'fail'}"
+                         + f"#adv={'ok' if advanced else 'no'}")
             if not confirmed:
                 break
             answered += 1
@@ -1472,7 +1482,15 @@ class ThinkificDriver:
                              and not state.get("hasInput")):
                 break
             next_prompt = state.get("text", "")
-            repeats = repeats + 1 if next_prompt == last_prompt else 0
+            next_prog = state.get("progress") or ""
+            if next_prompt == last_prompt and next_prog == prog_before:
+                # same question still showing: re-answer it (a wrong answer
+                # reveals the correct one), then continue the progression
+                repeats += 1
+                if repeats >= 3:
+                    break
+            else:
+                repeats = 0
             last_prompt = next_prompt
             if repeats:
                 # stuck question: the platform reveals the right answer -
