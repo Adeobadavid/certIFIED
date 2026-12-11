@@ -248,11 +248,17 @@ FILL_FIELD_JS = """
   const sels = ['textarea', 'input[type="text"]', 'input[type="tel"]',
                 'input:not([type])', 'input'];
   for (const s of sels) {
-    const el = root.querySelector(s);
-    if (el) {
-      el.value = value;
+    for (const el of root.querySelectorAll(s)) {
+      // skip hidden/disabled fields; React/Angular controlled inputs need
+      // the native setter so the framework's value tracker sees the change
+      if (el.offsetParent === null || el.disabled) continue;
+      const proto = Object.getPrototypeOf(el);
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')
+                     && Object.getOwnPropertyDescriptor(proto, 'value').set;
+      if (setter) setter.call(el, value); else el.value = value;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new Event('blur', { bubbles: true }));
       return s;
     }
   }
