@@ -429,7 +429,7 @@ class CourseWorkflow:
                 await self._stage("finalize", self.stage_finalize)
                 return self.trace_dicts()
             lessons = await self._stage("complete_lessons",
-                                        self.stage_complete_lessons, stop_event)
+                                        self._stage_sequential, stop_event)
             if lessons.status != "skipped":
                 await self._stage("assessments", self.stage_assessments)
                 await self._stage("surveys", self.stage_surveys)
