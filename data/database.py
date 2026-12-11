@@ -113,6 +113,35 @@ CREATE TABLE IF NOT EXISTS page_cache (
     html       TEXT NOT NULL,
     saved_at   TEXT NOT NULL
 );
+
+-- diagnostics & learning layer -------------------------------------------
+CREATE TABLE IF NOT EXISTS run_attempts (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id    TEXT NOT NULL,
+    trace_hash    TEXT NOT NULL,
+    mode          TEXT NOT NULL DEFAULT 'automatic',
+    status        TEXT,
+    end_state     TEXT,
+    last_stage    TEXT,
+    fail_stage    TEXT,
+    fail_category TEXT,
+    error_codes   TEXT,
+    recovered     INTEGER NOT NULL DEFAULT 0,
+    evidence_json TEXT NOT NULL,
+    recorded_at   TEXT NOT NULL,
+    UNIQUE(session_id, trace_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_attempts_sess ON run_attempts(session_id);
+CREATE INDEX IF NOT EXISTS idx_attempts_cat ON run_attempts(mode, fail_category);
+
+CREATE TABLE IF NOT EXISTS diagnosis_cache (
+    session_id  TEXT NOT NULL,
+    trace_hash  TEXT NOT NULL,
+    provider    TEXT NOT NULL,
+    report_json TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (session_id, trace_hash)
+);
 """
 
 
@@ -426,6 +455,85 @@ class Database:
                 "SELECT * FROM workflow_stage_history WHERE flow = ?", (flow,)
             ).fetchall()
         return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # diagnostics & learning
+    # ------------------------------------------------------------------
+    def record_attempt(self, ev: dict) -> bool:
+        """Record one finished attempt exactly once per (session, trace).
+
+        Repeated diagnosis requests or dashboard refreshes must not
+        double-count, so the (session_id, trace_hash) pair is unique.
+        """
+        cur = self.execute(
+            "INSERT OR IGNORE INTO run_attempts("
+            " session_id, trace_hash, mode, status, end_state, last_stage,"
+            " fail_stage, fail_category, error_codes, recovered,"
+            " evidence_json, recorded_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (ev["session_id"], ev["trace_hash"], ev.get("mode", "automatic"),
+             ev.get("status"), ev.get("end_state"), ev.get("last_confirmed_stage"),
+             ev.get("first_unresolved_failure"), ev.get("failure_category"),
+             json.dumps(ev.get("error_codes") or []),
+             int(bool(ev.get("retry_recovered"))),
+             json.dumps(ev.get("evidence") or []),
+             self.now()))
+        return bool(cur)
+
+    def comparable_attempt_stats(self, mode: str, stage: str | None,
+                                 category: str | None) -> dict:
+        """Counts with denominators across comparable finished attempts.
+
+        Comparability: same workflow mode; same failing stage or category
+        when known. Manual and automatic runs are kept distinguishable.
+        """
+        rows = self.query(
+            "SELECT fail_stage, fail_category, status, recovered, COUNT(*) AS n"
+            " FROM run_attempts WHERE mode = ? GROUP BY fail_stage,"
+            " fail_category, status, recovered ORDER BY n DESC",
+            (mode or "automatic",))
+        total = sum(r["n"] for r in rows)
+        by_cat = {}
+        for r in rows:
+            key = r["fail_category"] or "none"
+            by_cat.setdefault(key, {"attempts": 0, "recovered": 0})
+            by_cat[key]["attempts"] += r["n"]
+            by_cat[key]["recovered"] += r["n"] if r["recovered"] else 0
+        match = [r for r in rows if (stage and r["fail_stage"] == stage)
+                 or (category and r["fail_category"] == category)]
+        return {
+            "mode": mode,
+            "total_attempts": total,
+            "matching": {
+                "stage": stage, "category": category,
+                "attempts": sum(r["n"] for r in match),
+                "recovered": sum(r["n"] for r in match if r["recovered"]),
+            },
+            "by_category": by_cat,
+        }
+
+    def cache_diagnosis(self, session_id: str, trace_hash: str,
+                        provider: str, report: dict) -> None:
+        self.execute(
+            "INSERT OR REPLACE INTO diagnosis_cache("
+            " session_id, trace_hash, provider, report_json, created_at)"
+            " VALUES (?,?,?,?,?)",
+            (session_id, trace_hash, provider,
+             json.dumps(report, default=str), self.now()))
+
+    def get_cached_diagnosis(self, session_id: str, trace_hash: str) -> dict | None:
+        rows = self.query(
+            "SELECT * FROM diagnosis_cache WHERE session_id = ?"
+            " AND trace_hash = ? ORDER BY created_at DESC LIMIT 1",
+            (session_id, trace_hash))
+        if not rows:
+            return None
+        row = rows[0]
+        try:
+            row["report"] = json.loads(row["report_json"])
+        except (ValueError, TypeError):
+            row["report"] = None
+        return row
 
     # ------------------------------------------------------------------
     # stats

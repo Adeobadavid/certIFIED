@@ -193,16 +193,12 @@ class BrowserSession:
         # Unbranded Chromium: point browser_executable_path at SeleniumBase's
         # own downloaded Chromium (auto-downloaded on first use), falling
         # back to autodetect. Config kwargs carry the binary choice.
-        from seleniumbase.undetected.cdp_driver.config import Config
-        # SeleniumBase's auto-downloaded unbranded Chromium build
-        exe = os.path.join(
-            os.path.dirname(__import__("seleniumbase").__file__),
-            "drivers", "chromium_drivers", "chrome-win", "chrome.exe")
-        if not os.path.exists(exe):
-            exe = None
-        cfg = Config(headless=self.headless,
-                     browser_executable_path=exe or "AUTO")
-        self._cdp_driver = await cdp_driver.start_async(config=cfg)
+        # Default launcher: SeleniumBase autodetects the installed,
+        # branded Chrome (the browser the successful certificate runs
+        # used). Bundled unbranded Chromium is NOT forced here - its
+        # video player never reports metadata on this course.
+        self._cdp_driver = await cdp_driver.start_async(
+            headless=self.headless)
         endpoint = self._cdp_driver.get_endpoint_url()
         self._playwright = await async_playwright().start()
         self.browser = await self._playwright.chromium.connect_over_cdp(
@@ -255,6 +251,19 @@ class BrowserSession:
             return False
 
     async def start(self) -> "BrowserSession":
+        if self.engine == "chrome":
+            self._playwright = await async_playwright().start()
+            try:
+                self.browser = await self._playwright.chromium.launch(
+                    channel="chrome", headless=self.headless)
+                self._owns_browser = True
+                self.context = await self.browser.new_context()
+                self.context.set_default_timeout(self.timeout_ms)
+                self.page = await self.context.new_page()
+            except BaseException:
+                await self.stop()
+                raise
+            return self
         if self.engine == "seleniumbase":
             try:
                 await self._start_seleniumbase()
@@ -373,6 +382,7 @@ class BrowserSession:
                     await self.browser.close()
             except Exception:
                 pass
+        if self.user_data_dir or self.engine == "chrome":
             try:
                 if self._playwright is not None:
                     await self._playwright.stop()

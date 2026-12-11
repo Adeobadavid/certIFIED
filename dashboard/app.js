@@ -128,7 +128,8 @@ async function refreshSessions() {
       <td>${r.resumable
         ? `<button class="btn-mini resume-btn" data-session="${esc(r.session_id)}"
              title="Open the course sign-in page; the participant signs in manually and the verified certificate is attached to this session">Resume session</button>`
-        : "—"}</td>
+        : ""}<button class="btn-mini diag-btn" data-session="${esc(r.session_id)}"
+             title="Session diagnostics: where it got to, what happened, history, next check">Diagnose</button></td>
     </tr>`).join("");
   $$(".cert-link").forEach((a) => a.addEventListener("click", (ev) => {
     ev.preventDefault();
@@ -136,7 +137,86 @@ async function refreshSessions() {
   }));
   $$(".resume-btn").forEach((btn) => btn.addEventListener("click", () =>
     resumeSession(btn.dataset.session, btn)));
+  $$(".diag-btn").forEach((btn) => btn.addEventListener("click", () =>
+    showDiagnosis(btn.dataset.session)));
 }
+
+/* ----------------------------- diagnosis ---------------------------- */
+async function showDiagnosis(sessionId) {
+  if (!sessionId) return;
+  const box = $("#diag-body");
+  box.innerHTML = '<div class="empty-note">Loading diagnosis…</div>';
+  $("#diag-title").textContent = "Diagnosis — " + shortId(sessionId);
+  $("#diag-modal").classList.remove("hidden");
+  try {
+    const d = await api(`/api/sessions/${encodeURIComponent(sessionId)}/diagnosis`);
+    renderDiagnosis(d);
+    $("#diag-explain").onclick = async () => {
+      $("#diag-explain").disabled = true;
+      try {
+        const r = await api(`/api/sessions/${encodeURIComponent(sessionId)}/diagnosis/explain`,
+          { method: "POST", body: "{}" });
+        renderDiagnosis({ ...d, cached_explanation: r.report,
+          explanation_provider: r.provider,
+          provider_status: r.provider_status, cached: r.cached });
+        if (r.provider_status) notify(r.provider_status, "warn");
+      } catch (e) { notify(e.message, "bad"); }
+      finally { $("#diag-explain").disabled = false; }
+    };
+  } catch (e) {
+    box.innerHTML = `<div class="empty-note">${esc(e.message)}</div>`;
+  }
+}
+
+function renderDiagnosis(d) {
+  const ev = d.evidence || {};
+  const rep = d.cached_explanation || d.local || {};
+  const stats = d.stats || {};
+  const m = stats.matching || {};
+  const catRows = Object.entries(stats.by_category || {})
+    .map(([k, v]) => `<span class="diag-chip">${esc(k)}: ${v.attempts} attempts, ${v.recovered} recovered</span>`)
+    .join("");
+  $("#diag-body").innerHTML = `
+    <div class="diag-grid">
+      <div><b>Last confirmed stage</b><br/>${esc(ev.last_confirmed_stage ?? "unknown")}</div>
+      <div><b>Outcome</b><br/>${esc(ev.status ?? "?")} · ${esc(ev.end_state ?? "?")}</div>
+      <div><b>First unresolved failure</b><br/>${esc(ev.first_unresolved_failure ?? "none")}
+        <span class="muted">(${esc(ev.failure_category ?? "none")})</span></div>
+      <div><b>Elapsed</b><br/>${ev.elapsed_seconds ?? "—"}s
+        ${ev.retry_recovered ? "· retry recovered" : ""}</div>
+    </div>
+    <div class="diag-report">
+      <div class="diag-provider">provider: <b>${esc(d.explanation_provider || "local")}</b>
+        ${d.cached ? '<span class="muted">(cached)</span>' : ""}
+        ${d.provider_status ? `<span class="muted">— ${esc(d.provider_status)}</span>` : ""}</div>
+      <p><b>Summary:</b> ${esc(rep.summary || "")}</p>
+      <p><b>Possible cause:</b> ${esc(rep.possible_cause || "")}</p>
+      <p><b>Next check:</b> ${esc(rep.next_check || "")}</p>
+      <p class="muted">uncertainty: ${esc(rep.uncertainty || "?")} ·
+        evidence: ${(rep.evidence_refs || []).map(esc).join(", ") || "—"}</p>
+    </div>
+    <div class="diag-evidence">
+      <b>Evidence</b>
+      ${(ev.evidence || []).map((e) =>
+        `<div class="log-line"><span class="log-level">${esc(e.ref)}</span>
+         <span class="muted">${esc(e.category)} @ ${esc(e.stage)}</span>
+         <span>${esc(e.detail)}</span></div>`).join("") ||
+        '<div class="empty-note">No evidence recorded.</div>'}
+    </div>
+    <div class="diag-stats">
+      <b>History (${esc(stats.mode || "automatic")} mode, ${stats.total_attempts ?? 0} finished attempts)</b><br/>
+      ${m.attempts !== undefined
+        ? `<span class="diag-chip">matching: ${m.attempts} attempts, ${m.recovered} recovered</span>` : ""}
+      ${catRows}
+    </div>
+    <button id="diag-explain" class="btn-mini">Explain with NVIDIA (optional)</button>`;
+}
+
+$("#diag-close").addEventListener("click",
+  () => $("#diag-modal").classList.add("hidden"));
+$("#diag-modal").addEventListener("click", (ev) => {
+  if (ev.target.id === "diag-modal") $("#diag-modal").classList.add("hidden");
+});
 
 async function resumeSession(sessionId, btn) {
   if (!sessionId) return;

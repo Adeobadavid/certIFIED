@@ -363,6 +363,7 @@ class ThinkificDriver:
         self.memory = db.all_learned() if db is not None else {}
         self.assessment_option = (assessment_option or "B").upper()
         self.participant_name = ""
+        self._completed_course_page = None
         self.items: list[LessonItem] = []
         self._fast_nav_ready = False
         self._last_confirm_err = ""
@@ -1685,11 +1686,33 @@ class ThinkificDriver:
         """Inspect issuer pages already open in this browser context."""
         if not recipient.strip():
             return Outcome(False, "Certificate verification requires a recipient")
+        pages = self.page.context.pages
+        course_pages = [p for p in pages if p.url.split("?")[0].split("#")[0].rstrip("/") == PLAYER
+                        or p.url.startswith(PLAYER + "/")]
+        if course_pages:
+            self._completed_course_page = None
+            for course_page in course_pages:
+                try:
+                    complete = await course_page.evaluate(r"""() => {
+                        const label = document.querySelector('.course-progress__percent-complete');
+                        return !!label && /^100\s*%\s*(complete)?$/i.test(label.innerText.trim())
+                            && !document.querySelector('.content-item__progress--incomplete');
+                    }""")
+                except Exception:
+                    complete = False
+                if not complete:
+                    return Outcome(False, "Waiting for the course to confirm 100% completion")
+            self._completed_course_page = course_pages[-1]
+        elif (self._completed_course_page not in pages or
+              not is_issuer_record(self._completed_course_page.url, PLATFORM)):
+            self._completed_course_page = None
+            return Outcome(False, "Open the course player to confirm 100% completion")
         result = Outcome(False, "Waiting for an issuer certificate page")
-        for page in reversed(self.page.context.pages):
+        for page in reversed(pages):
             if is_issuer_record(page.url, PLATFORM):
                 result = await self._capture_issuer_record(page, recipient)
                 if result.ok:
+                    result.data["course_progress_percent"] = 100
                     break
         return result
 

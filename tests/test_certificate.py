@@ -58,6 +58,23 @@ class TestCertificateCapture(unittest.IsolatedAsyncioTestCase):
                     await page.goto(url)
 
                 driver = ThinkificDriver(page)
+                progress_page = await context.new_page()
+                await progress_page.route("**/*", lambda route: route.fulfill(
+                    content_type="text/html",
+                    body='<span class="course-progress__percent-complete">99% complete</span>'))
+                await progress_page.goto(f"{PLATFORM}/courses/take/YEP/lessons/1")
+                await load_fixture(record_url, artwork + recipient_record)
+                with patch.object(ElementHandle, "screenshot", autospec=True) as screenshot:
+                    self.assertFalse((await driver.capture_certificate(recipient)).ok)
+                    await progress_page.locator("span").evaluate("el => el.textContent = '100% complete'")
+                    await progress_page.evaluate("""() => {
+                        const li = document.createElement('li');
+                        li.className = 'content-item__progress--incomplete';
+                        document.body.append(li);
+                    }""")
+                    self.assertFalse((await driver.capture_certificate(recipient)).ok)
+                    screenshot.assert_not_called()
+                await progress_page.locator("li").evaluate("el => el.remove()")
                 for content in (artwork, image, linked_image):
                     with self.subTest(content=content[:30]):
                         await load_fixture(record_url, content + recipient_record)
@@ -93,7 +110,9 @@ class TestCertificateCapture(unittest.IsolatedAsyncioTestCase):
                 <h1>Let’s hear from you</h1>
                 <label>Feedback <textarea></textarea></label>
                 <button onclick="this.disabled = true">Skip</button>
-                <button onclick="document.querySelector('aside').hidden = false">
+                <span class="course-progress__percent-complete">95% complete</span>
+                <button onclick="document.querySelector('aside').hidden = false;
+                    document.querySelector('span').textContent = '100% complete'">
                     Complete &amp; Continue
                 </button>
                 <p>Get your certificate after completion.</p>
@@ -194,6 +213,7 @@ class TestCertificateCapture(unittest.IsolatedAsyncioTestCase):
         workflow.trace.append(StageResult("certificate", "ok", observations={
             "_image": b"verified",
             "verification": "issuer_record",
+            "course_progress_percent": 100,
         }))
         self.assertEqual((await workflow.stage_finalize()).status, "ok")
         self.assertEqual(evidence.save_certificate.call_args.args[2], b"verified")

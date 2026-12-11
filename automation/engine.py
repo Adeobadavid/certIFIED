@@ -240,6 +240,7 @@ class Engine:
                             width=(out.data or {}).get("width"),
                             height=(out.data or {}).get("height"),
                             stage_details={"flow": "manual_resume",
+                                           "course_progress_percent": out.data["course_progress_percent"],
                                            "url": (out.data or {}).get("url")})
                         trace_add.append({
                             "name": "resume_session", "status": "ok",
@@ -513,6 +514,32 @@ class Engine:
                 note = await asyncio.to_thread(
                     analyzer.ai_assist, report, self.config.get("brain"))
                 self.db.log(f"Diagnosis [{sid}]: {note}", session_id=sid)
+                # diagnostics learning layer: one record per finished
+                # attempt, keyed by trace hash so refreshes/diagnosis
+                # retries never double-count
+                try:
+                    from automation import diagnostics
+                    sess = self.db.get_session(sid) or session
+                    logs = self.db.query(
+                        "SELECT message, session_id FROM logs"
+                        " WHERE session_id = ? ORDER BY rowid DESC LIMIT 400",
+                        (sid,))
+                    errs = self.db.query(
+                        "SELECT message, session_id FROM errors"
+                        " WHERE session_id = ? ORDER BY rowid DESC LIMIT 50",
+                        (sid,))
+                    sess = dict(sess)
+                    sess["mode"] = flow
+                    ev = diagnostics.build_evidence(sess, logs, errs)
+                    if self.db.record_attempt(ev):
+                        self.db.log(
+                            f"Diagnostics: attempt recorded "
+                            f"({ev['failure_category']} @ "
+                            f"{ev['first_unresolved_failure']})",
+                            session_id=sid)
+                except Exception as exc:  # noqa: BLE001
+                    self.db.log(f"Diagnostics record skipped: {exc}",
+                                level="WARNING", session_id=sid)
             except Exception as exc:  # noqa: BLE001
                 self.db.log(f"Workflow diagnosis unavailable: {exc}",
                             level="WARNING", session_id=sid)

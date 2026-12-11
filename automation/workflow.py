@@ -334,6 +334,13 @@ class CourseWorkflow:
                     return later[0]
             return remaining[0]
 
+        def first_incomplete_item() -> LessonItem | None:
+            """The earliest curriculum item not yet completed - used when a
+            prerequisite gate names an earlier module: go back and finish
+            the missed lesson/quiz there instead of reloading forward."""
+            remaining = pending_items()
+            return remaining[0] if remaining else None
+
         async def advance_or_handoff() -> bool:
             if await driver.advance():
                 return True
@@ -362,10 +369,20 @@ class CourseWorkflow:
                 await driver.advance()
                 continue
             if st and st.get("gated"):
-                nxt = next_pending_after("")
-                if nxt is None:
+                # Prerequisite gate ("complete all prerequisites in
+                # MODULE X"): jump back to the earliest incomplete item -
+                # the missed video/quiz in that earlier module - instead
+                # of walking forward into more locked chapters.
+                back = first_incomplete_item()
+                self.db.log(
+                    "prerequisite gate: returning to first incomplete item "
+                    f"{back.ident if back else 'none'}"
+                    f" (chapter {back.chapter if back else '?'})",
+                    session_id=self.session.get("session_id"))
+                if back is None:
                     break
-                await driver.goto(nxt.url)
+                await driver.goto(back.url)
+                await driver.wait_content(timeout=8000)
                 continue
 
             url = driver.page.url or ""
@@ -568,7 +585,8 @@ class CourseWorkflow:
     async def stage_certificate(self) -> StageResult:
         name = self.participant.get("full_name") or ""
         instruction = (
-            "In the open course tab, finish Let's hear from you and use "
+            "Complete all lessons, assessments, and surveys until the course "
+            "player shows 100%. In the open course tab, finish Let's hear from you and use "
             "Complete & Continue if shown. Then open Get your certificate "
             "from the sidebar to save the verified certificate."
         )
@@ -601,7 +619,8 @@ class CourseWorkflow:
     async def stage_finalize(self) -> StageResult:
         cert = next((t for t in reversed(self.trace) if t.name == "certificate"), None)
         if (cert and cert.status == "ok" and cert.observations.get("_image")
-                and cert.observations.get("verification") == "issuer_record"):
+                and cert.observations.get("verification") == "issuer_record"
+                and cert.observations.get("course_progress_percent") == 100):
             rec = self.evidence.save_certificate(
                 self.session, self.participant,
                 cert.observations["_image"],
@@ -610,6 +629,7 @@ class CourseWorkflow:
                 stage_details={
                     "selector": cert.observations.get("selector"),
                     "verification": cert.observations["verification"],
+                    "course_progress_percent": 100,
                 },
             )
             return StageResult("finalize", "ok",

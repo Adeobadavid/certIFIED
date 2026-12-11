@@ -171,6 +171,92 @@ def create_app() -> Flask:
                 cert["url"] = None
         return jsonify(certs)
 
+    # ------------------------------------------------------------------
+    # session diagnostics & learning
+    # ------------------------------------------------------------------
+    @app.get("/api/sessions/<sid>/diagnosis")
+    def api_diagnosis(sid):
+        """Local evidence + report for one session, plus cached provider
+        explanation (keyed by trace version). Never calls hosted APIs."""
+        from automation import diagnostics
+        session = db.get_session(sid)
+        if not session:
+            return jsonify({"ok": False, "message": "unknown session"}), 404
+        logs = db.query("SELECT message, session_id FROM logs"
+                        " WHERE session_id = ? ORDER BY rowid DESC LIMIT 400",
+                        (sid,))
+        errs = db.query("SELECT message, session_id FROM errors"
+                        " WHERE session_id = ? ORDER BY rowid DESC LIMIT 50",
+                        (sid,))
+        ev = diagnostics.build_evidence(session, logs, errs)
+        stats = diagnostics.comparable_stats(db, ev)
+        local = diagnostics.local_report(ev, stats)
+        cached = db.get_cached_diagnosis(sid, ev["trace_hash"])
+        return jsonify({
+            "ok": True,
+            "evidence": ev,
+            "local": local,
+            "stats": stats,
+            "cached_explanation": (cached or {}).get("report"),
+            "explanation_provider": (cached or {}).get("provider"),
+        })
+
+    @app.post("/api/sessions/<sid>/diagnosis/explain")
+    def api_diagnosis_explain(sid):
+        """Optional NVIDIA explanation. Bounded time/length, cached against
+        the trace version, validated server-side, local fallback on any
+        provider failure. Never blocks Start/Stop/cleanup."""
+        from automation import brain, diagnostics
+        session = db.get_session(sid)
+        if not session:
+            return jsonify({"ok": False, "message": "unknown session"}), 404
+        logs = db.query("SELECT message, session_id FROM logs"
+                        " WHERE session_id = ? ORDER BY rowid DESC LIMIT 400",
+                        (sid,))
+        errs = db.query("SELECT message, session_id FROM errors"
+                        " WHERE session_id = ? ORDER BY rowid DESC LIMIT 50",
+                        (sid,))
+        ev = diagnostics.build_evidence(session, logs, errs)
+        stats = diagnostics.comparable_stats(db, ev)
+        cached = db.get_cached_diagnosis(sid, ev["trace_hash"])
+        if cached and cached.get("report"):
+            return jsonify({"ok": True, "provider": cached["provider"],
+                            "report": cached["report"], "cached": True})
+        local = diagnostics.local_report(ev, stats)
+        brain_cfg = dict(config.get("brain") or {})
+        brain_cfg.pop("api_key", None)  # key comes from env only
+        if not brain_cfg.get("enabled", True):
+            return jsonify({"ok": True, "provider": "local",
+                            "report": local,
+                            "provider_status": "hosted inference disabled"})
+        summary = brain.allowlist_summary(ev, stats)
+        text, status = brain.ask_nvidia(
+            [{"role": "system", "content": brain.DIAG_SYSTEM},
+             {"role": "user",
+              "content": "Observations:\n" + json.dumps(summary)[:4000]}],
+            cfg=brain_cfg, timeout=int(brain_cfg.get("timeout_seconds", 20)))
+        if status == "ok":
+            valid_refs = [e["ref"] for e in ev["evidence"]]
+            report = brain.validate_diag_response(text, valid_refs)
+            if report is None:
+                status = "bad_response"
+            else:
+                report["comparable"] = stats
+                db.cache_diagnosis(sid, ev["trace_hash"], "nvidia", report)
+                return jsonify({"ok": True, "provider": "nvidia",
+                                "report": report, "cached": False})
+        provider_status = {
+            "rate_limited": "NVIDIA rate limited (Retry-After honored by "
+                            "retrying later); showing local report",
+            "invalid_key": "NVIDIA key missing/invalid in server env; "
+                           "showing local report",
+            "unavailable": "NVIDIA endpoint unavailable; local report",
+            "timeout": "NVIDIA request timed out; local report",
+            "bad_response": "NVIDIA response failed validation; local report",
+        }.get(status, f"provider status: {status}; local report")
+        return jsonify({"ok": True, "provider": "local", "report": local,
+                        "provider_status": provider_status})
+
     @app.get("/api/baseline")
     def api_baseline():
         from workflows import analyzer
@@ -184,12 +270,26 @@ def create_app() -> Flask:
         question = str(body.get("question") or "")
         if not question:
             return jsonify({"ok": False, "answer": "no question given"})
-        latest = db.query(
-            "SELECT session_id, stage_trace FROM sessions "
-            "ORDER BY rowid DESC LIMIT 1")
-        context = json.dumps(latest, default=str)[:2000] if latest else "{}"
         try:
-            from automation import brain
+            from automation import brain, diagnostics
+            latest = db.query(
+                "SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1")
+            if latest:
+                sid = latest[0]["session_id"]
+                logs = db.query("SELECT message, session_id FROM logs"
+                                " WHERE session_id = ? ORDER BY rowid DESC"
+                                " LIMIT 400", (sid,))
+                errs = db.query("SELECT message, session_id FROM errors"
+                                " WHERE session_id = ? ORDER BY rowid DESC"
+                                " LIMIT 50", (sid,))
+                ev = diagnostics.build_evidence(latest[0], logs, errs)
+                # allowlisted summary only: stage names, outcomes, durations,
+                # error codes, aggregate counts - no names, emails, keys,
+                # cookies, screenshots, raw HTML, or full URLs
+                context = json.dumps(
+                    brain.allowlist_summary(ev), default=str)[:2000]
+            else:
+                context = "{}"
             route = brain.resolve(config.get("brain"))
             if not route:
                 return jsonify({"ok": False,
@@ -207,7 +307,12 @@ def create_app() -> Flask:
 
     @app.get("/api/config")
     def api_get_config():
-        return jsonify(config)
+        # never expose secrets (API keys) to the browser
+        safe = json.loads(json.dumps(config))
+        brain_cfg = safe.get("brain")
+        if isinstance(brain_cfg, dict):
+            brain_cfg.pop("api_key", None)
+        return jsonify(safe)
 
     @app.put("/api/config")
     def api_put_config():

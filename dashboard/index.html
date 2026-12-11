@@ -74,6 +74,16 @@
       </div>
     </section>
 
+    <div id="diag-modal" class="modal hidden">
+      <div class="modal-card diag-card">
+        <div class="modal-head">
+          <h3 id="diag-title">Diagnosis</h3>
+          <button id="diag-close" class="btn btn-outline">Close</button>
+        </div>
+        <div id="diag-body" class="diag-body"></div>
+      </div>
+    </div>
+
     <section id="tab-logs" class="tab-panel">
       <div class="card table-wrap log-feed" id="log-feed"></div>
     </section>
@@ -174,6 +184,15 @@
       <div id="modal-media"><img id="modal-img" alt="certificate" /></div>
       <div id="modal-meta" class="modal-meta"></div>
       <button class="btn" id="modal-open">Open locally</button>
+    </div>
+  </div>
+
+  <!-- diagnosis modal -->
+  <div id="diag-modal" class="modal hidden">
+    <div class="modal-body diag-card">
+      <button class="modal-close" id="diag-close">×</button>
+      <h3 id="diag-title">Diagnosis</h3>
+      <div id="diag-body" class="diag-body"></div>
     </div>
   </div>
 
