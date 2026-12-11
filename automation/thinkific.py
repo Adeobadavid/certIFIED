@@ -61,6 +61,8 @@ COMPLETED_JS = """
   const scan = (root) => {
     if (!root) return false;
     if (/mark\\s+incomplete/i.test(root.innerText || '')) return true;
+    // survey/quiz completion banner also marks the item complete
+    if (/(survey|quiz|lesson)\\s+completed/i.test(root.innerText || '')) return true;
     const nodes = root.querySelectorAll('button, a, [role="button"]');
     for (const n of nodes) {
       if (/mark\\s+incomplete/i.test(n.innerText || n.textContent || '')) return true;
@@ -140,6 +142,8 @@ SURVEY_STATE_JS = """
     text: (b.innerText || '').trim().replace(/\\s+/g, ' '),
     disabled: !!b.disabled,
   }));
+  // "3/7" style question progression, when the widget renders one
+  const prog = (root.innerText || '').match(/(\\d+)\\s*\\/\\s*(\\d+)/);
   return {
     choices,
     selects,
@@ -148,6 +152,7 @@ SURVEY_STATE_JS = """
     text: (root.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 900),
     buttons,
     hasConfirm: buttons.some(b => /confirm/i.test(b.text)),
+    progress: prog ? (prog[1] + '/' + prog[2]) : '',
   };
 }
 """
@@ -1392,8 +1397,12 @@ class ThinkificDriver:
         steps: list[str] = []
         last_prompt = ""
         repeats = 0
-        for _ in range(20):
+        for q in range(20):
             prompt = state.get("text", "")
+            progress = state.get("progress") or ""
+            self.db and self.db.log(
+                f"survey q{answered + 1} {progress} prompt={prompt[:60]!r}",
+                session_id=self.participant.get("session_id"))
             if state.get("selects"):
                 # location/state dropdowns: any Nigerian state answers
                 await self._answer_select(frame, state["selects"])
@@ -1446,7 +1455,16 @@ class ThinkificDriver:
             confirmed = await self._confirm(frame, prefer_skip=not fixed)
             kind = ("sel" if state.get("selects")
                     else "ta" if state.get("hasTextarea") else "radio")
-            steps.append(kind + f"#confirm={'ok' if confirmed else 'fail'}")
+            # verify the click actually advanced the question: the radio
+            # must be checked AND (for the final question) the confirm may
+            # turn into CONTINUE - check the prompt moved or page completed
+            state_after = await frame.evaluate(SURVEY_STATE_JS) if confirmed else None
+            advanced = bool(state_after and (
+                (state_after.get("text", "") != prompt)
+                or state_after.get("progress") != progress
+                or await self.page_completed()))
+            steps.append(kind + f"#confirm={'ok' if confirmed else 'fail'}"
+                         + f"#advanced={'ok' if advanced else 'no'}")
             if not confirmed:
                 break
             answered += 1
@@ -1458,9 +1476,23 @@ class ThinkificDriver:
                              and not state.get("hasTextarea")
                              and not state.get("selects")
                              and not state.get("hasInput")):
+                # widget vanished after the last answer = survey done
                 break
+            # final question (e.g. 7/7): CONFIRM may become CONTINUE on the
+            # completion screen - if the prompt/progress did not advance but
+            # the page now shows completion, the last answer took effect
+            if not advanced and await self.page_completed():
+                return Outcome(True, f"survey answered ({answered} questions,"
+                                     f" final question confirmed)")
             next_prompt = state.get("text", "")
-            repeats = repeats + 1 if next_prompt == last_prompt else 0
+            if not advanced:
+                # same question still showing: re-answer it (wrong answer
+                # reveals the correct one), then continue the progression
+                repeats += 1
+                if repeats >= 3:
+                    break
+            else:
+                repeats = 0
             last_prompt = next_prompt
             if repeats:
                 # stuck question: the platform reveals the right answer -
