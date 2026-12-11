@@ -111,23 +111,36 @@ def diagnose(trace: list[dict], baseline: list[dict] | None,
 
 def learn_from_trace(trace: list[dict], db, flow: str) -> str:
     """Remember stage outcomes locally and surface the strongest recurring failure."""
-    outcomes = {stage["name"]: stage["status"] for stage in trace}
+    terminal = {stage["name"]: stage for stage in trace}
+    outcomes = {name: stage["status"] for name, stage in terminal.items()}
     history = db.record_workflow_outcomes(flow, outcomes)
+    network_errors = (
+        "ERR_INTERNET_DISCONNECTED", "ERR_NETWORK_CHANGED",
+        "ERR_CONNECTION_RESET", "ERR_NAME_NOT_RESOLVED",
+    )
+    notes = []
+    for name, stage in terminal.items():
+        if stage["status"] == "failed":
+            detail = str(stage.get("detail") or "").upper()
+            code = next((code for code in network_errors if code in detail), None)
+            if code:
+                notes.append(f"The browser reported {code} during {name}.")
     repeated = [
         row for row in history
         if outcomes.get(row["stage"]) == "failed" and row["failures"] >= 2
     ]
     if not repeated:
-        return ""
+        return " ".join(notes)
     priority = max(repeated, key=lambda row: (
         row["consecutive_failures"], row["failures"] / row["runs"], row["failures"]
     ))
     stage = priority["stage"]
-    return (
+    notes.append(
         f"Review {stage} first. It failed in {priority['failures']} of "
         f"{priority['runs']} observed runs in {flow} mode. "
         f"Current failure streak is {priority['consecutive_failures']}."
     )
+    return " ".join(notes)
 
 
 def ai_assist(report: dict, brain_cfg: dict | None = None) -> str:

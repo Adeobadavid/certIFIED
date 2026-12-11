@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import random
 import threading
 import time
@@ -31,6 +32,8 @@ class Engine:
 
     IDLE, RUNNING, PAUSED, STOPPED = "idle", "running", "paused", "stopped"
 
+    STOPPING = "stopping"
+
     def __init__(self, config: dict, db: Database | None = None):
         self.config = config
         self.db = db or Database(config.get("database", {}).get("path"))
@@ -50,12 +53,15 @@ class Engine:
             pass
         self.lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._batch_task: asyncio.Task | None = None
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._paused = threading.Event()
         self.current_session: str | None = None
         self.started_at: str | None = None
         self._browser = None
+        # active manual-resume attempts: session_id -> attempt record
+        self._resume_attempts: dict[str, dict] = {}
 
     # ------------------------------------------------------------------
     # public controls
@@ -65,8 +71,8 @@ class Engine:
               scenarios: list[str] | None = None,
               batch_override: str | None = None) -> dict:
         with self.lock:
-            if self.state == self.RUNNING:
-                return {"ok": False, "message": "Already running"}
+            if self.state in (self.RUNNING, self.PAUSED, self.STOPPING):
+                return {"ok": False, "message": f"Engine is {self.state}"}
             batch_cfg = self.config.get("batch", {})
             count = int(sessions or batch_cfg.get("sessions_per_batch", 5))
             gap = float(interval if interval is not None
@@ -125,11 +131,153 @@ class Engine:
         with self.lock:
             if self.state not in (self.RUNNING, self.PAUSED):
                 return {"ok": False, "message": "Nothing to stop"}
-            self.state = self.STOPPED
+            self.state = self.STOPPING
             self._stop.set()
             self._wake.set()
-            self.db.log("Engine stopped")
+            task = self._batch_task
+            if task is not None:
+                task.get_loop().call_soon_threadsafe(task.cancel)
+            self.db.log("Stop requested")
             return {"ok": True}
+
+    # ------------------------------------------------------------------
+    # manual resume: participant signs in by hand, we watch for the
+    # verified certificate and attach it to the ORIGINAL session
+    # ------------------------------------------------------------------
+    def resume_session(self, session_id: str) -> dict:
+        """Start (or reuse) a manual-resume attempt for one session.
+
+        Eligibility is re-checked server-side here: the saved trace must
+        contain a successful register_or_login / enter_course and no
+        certificate may exist for the session. The stored participant
+        password is never read, displayed, or logged.
+        """
+        ok, reason = self.db.session_resumable(session_id)
+        if not ok:
+            return {"ok": False, "message": f"Not resumable: {reason}"}
+        with self.lock:
+            existing = self._resume_attempts.get(session_id)
+            if existing and existing.get("status") == "running":
+                return {"ok": True, "session_id": session_id,
+                        "already_running": True,
+                        "message": "Resume attempt already active"}
+            self._resume_attempts[session_id] = {
+                "session_id": session_id, "status": "running",
+                "started_at": datetime.now().isoformat(timespec="seconds"),
+            }
+            thread = threading.Thread(
+                target=self._resume_thread, args=(session_id,),
+                name=f"resume-{session_id[-8:]}", daemon=True)
+            thread.start()
+        self.db.log(f"Resume requested for {session_id}: participant signs "
+                    f"in manually on the course sign-in page",
+                    session_id=session_id)
+        return {"ok": True, "session_id": session_id,
+                "message": "Resume started - sign in in the opened browser, "
+                           "then open your certificate"}
+
+    def _resume_thread(self, session_id: str) -> None:
+        try:
+            asyncio.run(self._resume_session_async(session_id))
+        except Exception as exc:  # noqa: BLE001
+            self.db.log(f"Resume attempt crashed: {exc}", level="ERROR",
+                        session_id=session_id)
+        finally:
+            with self.lock:
+                att = self._resume_attempts.get(session_id)
+                if att:
+                    att["status"] = "done"
+                    att["finished_at"] = datetime.now().isoformat(
+                        timespec="seconds")
+
+    async def _resume_session_async(self, session_id: str) -> None:
+        from .browser import BrowserSession
+        from .thinkific import SIGN_IN
+        session = self.db.get_session(session_id)
+        if not session:
+            return
+        participant = (self.db.get_participant(session["participant_id"])
+                       if session.get("participant_id") else None)
+        # NOTE: participant["password"] is intentionally never accessed.
+        recipient = (participant or {}).get("full_name") or ""
+        course = self.config.get("course", {})
+        browser = BrowserSession(
+            headless=False,  # the participant must type credentials by hand
+            timeout_ms=int(course.get("navigation_timeout_ms", 60000)),
+            user_data_dir=None,
+            assist_extension=bool(course.get("assist_extension")),
+            cloak=bool(course.get("cloak_browser", True)),
+            engine=str(course.get("browser_engine", "playwright")),
+            block_assets=bool(course.get("block_assets", False)),
+        )
+        trace_add: list[dict] = []
+        try:
+            await browser.start()
+            from .thinkific import ThinkificDriver
+            driver = ThinkificDriver(browser.page, db=self.db,
+                                     solve_captcha=browser.solve_captcha)
+            await driver.goto(SIGN_IN)
+            self.db.log(
+                f"RESUME {session_id}: course sign-in page open "
+                f"({SIGN_IN}) - participant signs in manually; watching "
+                f"for a verified certificate page",
+                session_id=session_id)
+            closed = asyncio.Event()
+            browser.page.on("close", lambda *_: closed.set())
+            started = time.monotonic()
+            while not closed.is_set():
+                if time.monotonic() - started > 1800:  # 30 min cap
+                    break
+                try:
+                    out = await driver.capture_certificate(recipient)
+                except Exception:
+                    out = None
+                if out and out.ok:
+                    img = (out.data or {}).get("_image")
+                    if img:
+                        record = self.evidence.save_certificate(
+                            session, participant, img,
+                            width=(out.data or {}).get("width"),
+                            height=(out.data or {}).get("height"),
+                            stage_details={"flow": "manual_resume",
+                                           "url": (out.data or {}).get("url")})
+                        trace_add.append({
+                            "name": "resume_session", "status": "ok",
+                            "detail": "verified certificate captured during "
+                                      f"manual resume: {record['image_path']}",
+                            "at": datetime.now().isoformat(timespec="seconds")})
+                        self._append_trace(session_id, trace_add)
+                        self.db.log(
+                            f"RESUME {session_id}: certificate verified and "
+                            f"attached to the original session "
+                            f"({os.path.basename(record['image_path'])})",
+                            session_id=session_id)
+                    return
+                await asyncio.sleep(2)
+            trace_add.append({
+                "name": "resume_session", "status": "failed",
+                "detail": "browser closed before a certificate could be "
+                          "verified; session stays eligible to resume",
+                "at": datetime.now().isoformat(timespec="seconds")})
+            self._append_trace(session_id, trace_add)
+            self.db.log(f"RESUME {session_id}: browser closed before "
+                        f"verification - session remains resumable",
+                        session_id=session_id)
+        finally:
+            try:
+                await browser.stop()
+            except Exception:
+                pass
+
+    def _append_trace(self, session_id: str, entries: list[dict]) -> None:
+        """Append stage entries to the saved trace, preserving history."""
+        s = self.db.get_session(session_id) or {}
+        try:
+            trace = json.loads(s.get("stage_trace") or "[]")
+        except (ValueError, TypeError):
+            trace = []
+        trace.extend(entries)
+        self.db.update_session(session_id, stage_trace=json.dumps(trace))
 
     def retry_failed(self, batch_id: str | None = None) -> dict:
         """Re-queue failed sessions for another attempt."""
@@ -164,8 +312,7 @@ class Engine:
             self.db.log(f"Engine crashed: {exc}", level="ERROR")
         finally:
             with self.lock:
-                if self.state != self.STOPPED:
-                    self.state = self.IDLE
+                self.state = self.STOPPED if self._stop.is_set() else self.IDLE
             self.db.log("Batch finished" if not self._stop.is_set()
                         else "Batch stopped")
 
@@ -181,66 +328,33 @@ class Engine:
             engine=str(course.get("browser_engine", "playwright")),
             block_assets=bool(course.get("block_assets", False)),
         )
-        await browser.start()
+        try:
+            await browser.start()
+        except asyncio.CancelledError:
+            await browser.stop()
+            raise
         self._browser = browser
         return browser
 
     async def _run_batch_async(self, batch_id: str, gap: float) -> None:
-        # Cloudflare hands out verdicts in time-waves: a bad window makes
-        # every sign-up lose. Failed sessions are requeued with a cooldown
-        # so the batch keeps making progress instead of stalling.
-        retry_at: dict[str, float] = {}
-        failures: dict[str, int] = {}
         try:
-            while not self._stop.is_set():
-                pending = self.db.pending_session_ids(batch_id)
-                if not pending:
-                    break
-                waiting = [s for s in pending
-                           if retry_at.get(s, 0.0) > time.monotonic()]
-                runnable = [s for s in pending if s not in set(waiting)]
-                if not runnable:
-                    if waiting:
-                        wake = min(retry_at[s] for s in waiting)
-                        await asyncio.sleep(max(1.0, wake - time.monotonic()))
-                        continue
-                    break
-                # run up to `parallel` sessions concurrently, each on its
-                # OWN stealth browser with a staggered launch (one-IP
-                # bursts trip Cloudflare rate limits, so launches are
-                # spaced out)
-                parallel = max(1, min(10, int(
-                    self.config.get("batch", {}).get("parallel", 1))))
-                batch_now = runnable[:parallel]
-                if len(batch_now) == 1:
-                    await self._run_one(batch_now[0], batch_id, retry_at,
-                                        failures)
-                else:
-                    async def staggered(sid, idx):
-                        await asyncio.sleep(idx * 2.0)
-                        await self._run_one(sid, batch_id, retry_at,
-                                            failures)
-                    await asyncio.gather(*(
-                        staggered(sid, i)
-                        for i, sid in enumerate(batch_now)))
-                # interval between rounds: zero means the next loops start
-                # immediately after these finish
-                deadline = time.monotonic() + max(0.0, gap)
-                while time.monotonic() < deadline:
-                    if self._stop.is_set():
-                        break
-                    if self.state == self.PAUSED:
-                        if not self._wait_if_paused():
-                            break
-                        deadline = time.monotonic() + gap
-                    await asyncio.sleep(0.5)
+            with self.lock:
+                if self._stop.is_set():
+                    return
+                self._batch_task = asyncio.create_task(self._run_rounds(batch_id, gap))
+            await self._batch_task
+        except asyncio.CancelledError:
+            if not self._stop.is_set():
+                raise
         finally:
+            with self.lock:
+                self._batch_task = None
             # requeue any session left mid-flight: a stopped or crashed
             # batch must never lose work
             try:
                 for r in self.db.query(
                         "SELECT session_id FROM sessions "
-                        "WHERE status = 'running'"):
+                        "WHERE status = 'running' AND batch_id = ?", (batch_id,)):
                     self.db.update_session(r["session_id"], status="pending",
                                            current_stage=None)
             except Exception:
@@ -251,6 +365,55 @@ class Engine:
                 except Exception:
                     pass
                 self._browser = None
+
+    async def _run_rounds(self, batch_id: str, gap: float) -> None:
+        # Cloudflare hands out verdicts in time-waves: a bad window makes
+        # every sign-up lose. Failed sessions are requeued with a cooldown
+        # so the batch keeps making progress instead of stalling.
+        retry_at: dict[str, float] = {}
+        failures: dict[str, int] = {}
+        while not self._stop.is_set():
+            pending = self.db.pending_session_ids(batch_id)
+            if not pending:
+                break
+            waiting = [s for s in pending
+                       if retry_at.get(s, 0.0) > time.monotonic()]
+            runnable = [s for s in pending if s not in set(waiting)]
+            if not runnable:
+                if waiting:
+                    wake = min(retry_at[s] for s in waiting)
+                    await asyncio.sleep(max(1.0, wake - time.monotonic()))
+                    continue
+                break
+            # run up to `parallel` sessions concurrently, each on its
+            # OWN stealth browser with a staggered launch (one-IP
+            # bursts trip Cloudflare rate limits, so launches are
+            # spaced out)
+            parallel = max(1, min(10, int(
+                self.config.get("batch", {}).get("parallel", 1))))
+            batch_now = runnable[:parallel]
+            if len(batch_now) == 1:
+                await self._run_one(batch_now[0], batch_id, retry_at,
+                                    failures)
+            else:
+                async def staggered(sid, idx):
+                    await asyncio.sleep(idx * 2.0)
+                    await self._run_one(sid, batch_id, retry_at,
+                                        failures)
+                await asyncio.gather(*(
+                    staggered(sid, i)
+                    for i, sid in enumerate(batch_now)))
+            # interval between rounds: zero means the next loops start
+            # immediately after these finish
+            deadline = time.monotonic() + max(0.0, gap)
+            while time.monotonic() < deadline:
+                if self._stop.is_set():
+                    break
+                if self.state == self.PAUSED:
+                    if not self._wait_if_paused():
+                        break
+                    deadline = time.monotonic() + gap
+                await asyncio.sleep(0.5)
 
     async def _run_one(self, sid: str, batch_id: str,
                        retry_at: dict, failures: dict) -> None:
@@ -387,12 +550,15 @@ class Engine:
     # ------------------------------------------------------------------
     def status(self) -> dict:
         stats = self.db.stats()
+        with self.lock:
+            attempts = [dict(a) for a in self._resume_attempts.values()]
         stats.update({
             "engine_state": self.state,
             "current_session": self.current_session,
             "started_at": self.started_at,
             "speed_sessions_per_hour": self._speed(),
             "playwright": _pw_status(),
+            "resume_attempts": attempts,
         })
         return stats
 

@@ -287,7 +287,40 @@ class Database:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY s.rowid DESC LIMIT ?"
         params.append(limit)
-        return self.query(sql, tuple(params))
+        rows = self.query(sql, tuple(params))
+        for r in rows:
+            ok, _ = self.session_resumable(r["session_id"])
+            r["resumable"] = ok
+        return rows
+
+    # ------------------------------------------------------------------
+    # resume-session eligibility
+    # ------------------------------------------------------------------
+    def session_resumable(self, session_id: str) -> tuple[bool, str]:
+        """A session can be resumed (manual sign-in + certificate watch)
+        only when its saved trace records a successful register_or_login
+        or enter_course AND no certificate was ever attached to it."""
+        s = self.get_session(session_id)
+        if not s:
+            return False, "unknown session"
+        if s.get("certificate_path"):
+            return False, "session already has a certificate"
+        if self.query("SELECT id FROM certificates WHERE session_id = ?",
+                      (session_id,)):
+            return False, "certificate row already exists for this session"
+        try:
+            trace = json.loads(s.get("stage_trace") or "[]")
+        except (ValueError, TypeError):
+            trace = []
+        ok_stages = {t.get("name") for t in trace
+                     if isinstance(t, dict) and t.get("status") == "ok"}
+        if ok_stages & {"register_or_login", "enter_course"}:
+            return True, "signed in / enrolled, certificate missing"
+        return False, "no successful register_or_login or enter_course in trace"
+
+    def resumable_sessions(self, limit: int = 200) -> list[dict]:
+        rows = self.list_sessions(limit=limit)
+        return [r for r in rows if r.get("resumable")]
 
     def count_sessions(self, status: str | None = None,
                       batch_id: str | None = None) -> int:

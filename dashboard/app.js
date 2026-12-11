@@ -35,11 +35,27 @@ function esc(value) {
 }
 
 /* ------------------------------- status ----------------------------- */
+let statusRequest = 0;
+let controlPending = false;
+let stopRequest = null;
 async function refreshStatus() {
+  const requestId = ++statusRequest;
   let s;
   try { s = await api("/api/status"); } catch { return; }
+  if (requestId !== statusRequest) return;
 
   $("#st-total").textContent = s.total_sessions;
+  const outcomes = {
+    ok: s.successful_sessions, pending: s.pending_sessions + s.paused_sessions,
+    running: s.running_sessions, fail: s.failed_sessions,
+  };
+  for (const [key, count] of Object.entries(outcomes)) {
+    const share = s.total_sessions ? count / s.total_sessions : 0;
+    $("#bar-" + key).style.width = Math.min(100, share * 100) + "%";
+  }
+  $("#chart-ok").textContent = outcomes.ok;
+  $("#chart-running").textContent = outcomes.running;
+  $("#batch-pct").textContent = (s.batch_progress_pct || 0) + "%";
   $("#st-ok").textContent = s.successful_sessions;
   $("#st-fail").textContent = s.failed_sessions;
   $("#st-pending").textContent = s.pending_sessions + s.paused_sessions;
@@ -65,10 +81,10 @@ async function refreshStatus() {
 
   const running = s.engine_state === "running";
   const paused = s.engine_state === "paused";
-  $("#btn-start").disabled = running;
+  $("#btn-start").disabled = controlPending || (!stopRequest && (running || paused));
   $("#btn-pause").disabled = !running;
   $("#btn-resume").disabled = !paused;
-  $("#btn-stop").disabled = !(running || paused);
+  $("#btn-stop").disabled = controlPending || !!stopRequest || !(running || paused);
 
   if (running || paused) await refreshSessions();
   if (running) await refreshLogs();
@@ -90,7 +106,7 @@ async function refreshSessions() {
   const tbody = $("#sessions-table tbody");
   if (!rows.length) {
     tbody.innerHTML =
-      '<tr><td colspan="9" class="empty-note">No sessions in this view — press Start.</td></tr>';
+      '<tr><td colspan="10" class="empty-note">No sessions in this view — press Start.</td></tr>';
     return;
   }
   tbody.innerHTML = rows.map((r) => `
@@ -109,11 +125,35 @@ async function refreshSessions() {
         : "—"}</td>
       <td class="muted" title="${esc(r.last_error || "")}">${esc(
         (r.last_error || "").slice(0, 60)) || "—"}</td>
+      <td>${r.resumable
+        ? `<button class="btn-mini resume-btn" data-session="${esc(r.session_id)}"
+             title="Open the course sign-in page; the participant signs in manually and the verified certificate is attached to this session">Resume session</button>`
+        : "—"}</td>
     </tr>`).join("");
   $$(".cert-link").forEach((a) => a.addEventListener("click", (ev) => {
     ev.preventDefault();
     openCertByPath(a.dataset.path);
   }));
+  $$(".resume-btn").forEach((btn) => btn.addEventListener("click", () =>
+    resumeSession(btn.dataset.session, btn)));
+}
+
+async function resumeSession(sessionId, btn) {
+  if (!sessionId) return;
+  if (btn) { btn.disabled = true; btn.textContent = "Resuming…"; }
+  try {
+    const res = await api("/api/resume-session", {
+      method: "POST", body: JSON.stringify({ session_id: sessionId }),
+    });
+    notify(res.already_running
+      ? "A resume attempt is already active for this session."
+      : (res.message || "Resume started."), res.ok ? "ok" : "bad");
+  } catch (err) {
+    notify(err.message || "Resume failed", "bad");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Resume session"; }
+    refreshStatus(); refreshSessions();
+  }
 }
 
 function shortId(id) {
@@ -227,6 +267,14 @@ $("#modal").addEventListener("click", (ev) => {
 
 /* ------------------------------ controls --------------------------- */
 $("#btn-start").addEventListener("click", async () => {
+  if (controlPending) return;
+  controlPending = true;
+  const startButton = $("#btn-start");
+  const originalLabel = startButton.textContent;
+  startButton.disabled = true;
+  startButton.textContent = "Starting…";
+  startButton.setAttribute("aria-busy", "true");
+  notify("Sending start request…");
   const body = {
     sessions: Number($("#cfg-sessions").value) || 5,
     interval_seconds: Number($("#cfg-interval").value) || 0,
@@ -234,14 +282,39 @@ $("#btn-start").addEventListener("click", async () => {
     scenario: $("#cfg-scenario").value,
   };
   try {
+    if (stopRequest || $("#engine-pill").textContent === "stopping") {
+      startButton.textContent = "Restart queued…";
+      notify("Start queued until the previous batch stops.");
+      if (stopRequest) {
+        const stopped = await stopRequest;
+        if (!stopped.ok) throw new Error(stopped.message || "Stop failed");
+      }
+      while ((await api("/api/status")).engine_state === "stopping") {
+        await new Promise(resolve => setTimeout(resolve, 300));
+      }
+      startButton.textContent = "Starting…";
+    }
     const res = await api("/api/start", { method: "POST",
       body: JSON.stringify(body) });
+    if (res.ok) {
+      ++statusRequest;
+      $("#engine-pill").textContent = "running";
+      $("#engine-pill").className = "pill pill-running";
+      $("#btn-stop").disabled = false;
+    } else {
+      startButton.disabled = false;
+    }
     notify(res.ok
       ? `Batch ${res.batch_id} started with ${res.sessions} session(s).`
       : res.message || "Start failed", res.ok ? "ok" : "bad");
-    await refreshStatus();
   } catch (err) {
+    startButton.disabled = false;
     notify(err.message || "Could not start batch", "bad");
+  } finally {
+    controlPending = false;
+    startButton.textContent = originalLabel;
+    startButton.removeAttribute("aria-busy");
+    await refreshStatus();
   }
 });
 $("#btn-pause").addEventListener("click", async () => {
@@ -255,9 +328,20 @@ $("#btn-resume").addEventListener("click", async () => {
   refreshStatus();
 });
 $("#btn-stop").addEventListener("click", async () => {
-  const res = await api("/api/stop", { method: "POST" });
-  notify(res.ok ? "Stopped." : res.message, res.ok ? "ok" : "bad");
-  refreshStatus();
+  if (controlPending || stopRequest) return;
+  $("#btn-stop").disabled = true;
+  $("#btn-start").disabled = false;
+  stopRequest = api("/api/stop", { method: "POST" });
+  try {
+    const res = await stopRequest;
+    if (res.ok) $("#engine-pill").textContent = "stopping";
+    if (!controlPending) notify(res.ok ? "Stop requested." : res.message, res.ok ? "ok" : "bad");
+  } catch (err) {
+    notify(err.message || "Could not stop batch", "bad");
+  } finally {
+    stopRequest = null;
+    await refreshStatus();
+  }
 });
 $("#btn-retry").addEventListener("click", async () => {
   const res = await api("/api/retry", { method: "POST", body: "{}" });
@@ -284,6 +368,11 @@ $$(".tab").forEach((tab) => tab.addEventListener("click", () => {
   $$(".tab").forEach((t) => t.classList.remove("active"));
   $$(".tab-panel").forEach((p) => p.classList.remove("active"));
   tab.classList.add("active");
+  $$(".tab").forEach((button) => button.removeAttribute("aria-current"));
+  tab.setAttribute("aria-current", "page");
+  const label = tab.lastChild.textContent.trim();
+  $("#crumb").textContent = label;
+  $("#page-title").textContent = tab.dataset.tab === "overview" ? "Session overview" : label;
   $(`#tab-${tab.dataset.tab}`).classList.add("active");
   if (tab.dataset.tab === "logs") refreshLogs();
   if (tab.dataset.tab === "errors") refreshErrors();

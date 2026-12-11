@@ -18,7 +18,7 @@
     "max_lessons_per_session": 80,
     "headless": false,
     "navigation_timeout_ms": 60000,
-    "challenge_wait_seconds": 40,
+    "challenge_wait_seconds": 20,
     "step_retries": 2,
     "video_fast_forward": true,
     "goto_profile_dashboard_for_certificate": true

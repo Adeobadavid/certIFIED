@@ -1106,7 +1106,7 @@ def generate_session_id(batch_id: str, sequence: int) -> str:
 
 
 def new_batch_id(prefix: str = "BATCH") -> str:
-    return f"{prefix}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    return f"{prefix}-{datetime.now().strftime('%Y%m%d-%H%M%S%f')}"
 
 
 def generate_batch(count: int, batch_id: str | None = None,

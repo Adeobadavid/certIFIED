@@ -7,51 +7,18 @@
   <link rel="stylesheet" href="/dashboard/style.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark">C</span>
-      <div>
-        <h1>CertIFIED</h1>
-        <p class="subtitle">Browser Automation &amp; Course Workflow —
-          <a href="https://msmehub.org/youthempoweredng/" target="_blank"
-             rel="noopener">msmehub.org/youthempoweredng</a></p>
-      </div>
-    </div>
-    <div class="topbar-status">
-      <span id="engine-pill" class="pill pill-idle">idle</span>
-      <span id="pw-pill" class="pill pill-ok" title="">playwright</span>
-    </div>
-  </header>
-
-  <main>
-    <!-- ============================ STATS ============================ -->
-    <section class="stats" id="stats">
-      <div class="card stat"><span class="stat-value" id="st-total">0</span>
-        <span class="stat-label">Total Sessions</span></div>
-      <div class="card stat ok"><span class="stat-value" id="st-ok">0</span>
-        <span class="stat-label">Successful</span></div>
-      <div class="card stat bad"><span class="stat-value" id="st-fail">0</span>
-        <span class="stat-label">Failed</span></div>
-      <div class="card stat warn"><span class="stat-value" id="st-pending">0</span>
-        <span class="stat-label">Pending</span></div>
-      <div class="card stat accent"><span class="stat-value" id="st-certs">0</span>
-        <span class="stat-label">Certificates Captured</span></div>
-      <div class="card stat">
-        <span class="stat-value" id="st-speed">0</span>
-        <span class="stat-label">Sessions / hour</span></div>
-      <div class="card stat wide">
-        <div class="batch-head">
-          <span class="stat-label">Batch Progress</span>
-          <span id="st-batch-name" class="batch-name">—</span>
-        </div>
-        <div class="progress"><div class="progress-fill" id="st-progress"
-          style="width:0%"></div></div>
-        <span class="batch-detail" id="st-batch-detail">0 / 0 sessions</span>
-      </div>
-    </section>
-
+  <aside class="rail"><div class="wordmark"><b aria-hidden="true">C</b>CertIFIED</div>
+    <nav class="tabs" aria-label="Workspace navigation"><button class="tab active" data-tab="overview" aria-controls="tab-overview" aria-current="page"><i aria-hidden="true">&#9638;</i>Overview</button><button class="tab" data-tab="sessions" aria-controls="tab-sessions"><i aria-hidden="true">&#8801;</i>Sessions</button><button class="tab" data-tab="logs" aria-controls="tab-logs"><i aria-hidden="true">&#8779;</i>Activity logs</button><button class="tab" data-tab="errors" aria-controls="tab-errors"><i aria-hidden="true">!</i>Errors</button><button class="tab" data-tab="certificates" aria-controls="tab-certificates"><i aria-hidden="true">&#9671;</i>Certificates</button><button class="tab" data-tab="config" aria-controls="tab-config"><i aria-hidden="true">&#9881;</i>Configuration</button><button class="tab" data-tab="baseline" aria-controls="tab-baseline"><i aria-hidden="true">&#8961;</i>Workflow baseline</button><button class="tab" data-tab="exports" aria-controls="tab-exports"><i aria-hidden="true">&#8599;</i>Exports</button></nav>
+    <a class="course-link" href="https://msmehub.org/youthempoweredng/" target="_blank" rel="noopener">Course site &#8599;</a></aside>
+  <main><header class="workspace-head"><div><p>Workspace / <span id="crumb">Overview</span></p>
+    <h1 id="page-title">Session overview</h1></div><div class="topbar-status"><span id="engine-pill" class="pill pill-idle">idle</span><span id="pw-pill" class="pill">playwright</span></div></header>
+    <section id="tab-overview" class="tab-panel active">
+    <div class="metrics"><div class="card metric"><span class="metric-icon" aria-hidden="true">&#9638;</span><span>Total sessions</span><strong id="st-total">&mdash;</strong></div><div class="card metric"><span class="metric-icon" aria-hidden="true">&#10003;</span><span>Successful sessions</span><strong id="st-ok">&mdash;</strong></div><div class="card metric"><span class="metric-icon" aria-hidden="true">&#9671;</span><span>Certificates captured</span><strong id="st-certs">&mdash;</strong></div><div class="card metric"><span class="metric-icon" aria-hidden="true">&#8599;</span><span>Sessions per hour</span><strong id="st-speed">&mdash;</strong></div></div>
+    <div class="analytics"><section class="card outcomes"><h2>Session outcomes</h2><div class="outcome ok"><span>Successful</span><div class="track"><b id="bar-ok"></b></div><strong id="chart-ok">&mdash;</strong></div><div class="outcome pending"><span>Pending / paused</span><div class="track"><b id="bar-pending"></b></div><strong id="st-pending">&mdash;</strong></div><div class="outcome running"><span>Running</span><div class="track"><b id="bar-running"></b></div><strong id="chart-running">&mdash;</strong></div><div class="outcome fail"><span>Failed</span><div class="track"><b id="bar-fail"></b></div><strong id="st-fail">&mdash;</strong></div></section>
+    <section class="card batch"><h2>Batch progress</h2><strong id="batch-pct">&mdash;</strong><div class="progress"><div class="progress-fill" id="st-progress"></div></div>
+    <div id="st-batch-detail">Awaiting data</div><small id="st-batch-name">&mdash;</small></section></div>
     <!-- ========================== CONTROLS ========================== -->
-    <section class="card controls">
+    <section class="card controls"><h2>Batch controls</h2>
       <div class="control-group">
         <label>Sessions per batch
           <input type="number" id="cfg-sessions" min="1" max="100" value="5" />
@@ -78,23 +45,14 @@
         <button id="btn-resume" class="btn" disabled>⏵ Resume</button>
         <button id="btn-stop" class="btn btn-danger" disabled>⏹ Stop</button>
         <button id="btn-retry" class="btn btn-outline">↻ Retry Failed</button>
-        <button id="btn-cleanup" class="btn btn-outline">🧹 Cleanup</button>
+        <button id="btn-cleanup" class="btn btn-outline">Cleanup</button>
       </div>
-      <div id="notice" class="notice hidden"></div>
+      <div id="notice" role="status" class="notice hidden"></div>
     </section>
 
     <!-- ===================== TABS: SESSIONS / LOGS ================== -->
-    <nav class="tabs">
-      <button class="tab active" data-tab="sessions">Session History</button>
-      <button class="tab" data-tab="logs">Activity Logs</button>
-      <button class="tab" data-tab="errors">Errors</button>
-      <button class="tab" data-tab="certificates">Certificates</button>
-      <button class="tab" data-tab="config">Configuration</button>
-      <button class="tab" data-tab="baseline">Workflow Baseline</button>
-      <button class="tab" data-tab="exports">Exports</button>
-    </nav>
-
-    <section id="tab-sessions" class="tab-panel active">
+    </section>
+    <section id="tab-sessions" class="tab-panel">
       <div class="card table-wrap">
         <div class="panel-head">
           <h2>Sessions</h2>
@@ -109,7 +67,7 @@
           <thead><tr>
             <th>Session ID</th><th>Batch</th><th>Participant</th>
             <th>Status</th><th>Stage</th><th>Duration (s)</th>
-            <th>Retries</th><th>Certificate</th><th>Error</th>
+            <th>Retries</th><th>Certificate</th><th>Error</th><th>Actions</th>
           </tr></thead>
           <tbody></tbody>
         </table>

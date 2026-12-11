@@ -132,6 +132,16 @@ class TestDatabase(unittest.TestCase):
 
 
 class TestAnalyzer(unittest.TestCase):
+    def test_network_failure_is_reported_only_while_unresolved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(os.path.join(tmp, "history.sqlite3"))
+            trace = [{"name": "lesson", "status": "failed",
+                      "detail": "Navigation failed with net::ERR_NETWORK_CHANGED"}]
+            note = analyzer.learn_from_trace(trace, db, "handover")
+            self.assertIn("ERR_NETWORK_CHANGED during lesson", note)
+            trace.append({"name": "lesson", "status": "ok"})
+            self.assertEqual(analyzer.learn_from_trace(trace, db, "handover"), "")
+
     def test_diagnose_uses_stages_from_file_baseline(self):
         trace = [{"name": "certificate", "status": "failed"}]
         stages = [{"name": "certificate"}, {"name": "finalize", "status": "ok"}]

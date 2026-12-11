@@ -111,6 +111,24 @@ def create_app() -> Flask:
         return jsonify(engine.retry_failed(body.get("batch_id")))
 
     # ------------------------------------------------------------------
+    # manual resume: participant signs in by hand, certificate is verified
+    # and attached to the original session
+    # ------------------------------------------------------------------
+    @app.get("/api/sessions/resumable")
+    def api_resumable_sessions():
+        return jsonify(db.resumable_sessions(
+            limit=bounded_int(request.args.get("limit"), 200, 1, 5000)))
+
+    @app.post("/api/resume-session")
+    def api_resume_session():
+        body = request.get_json(silent=True) or {}
+        session_id = str(body.get("session_id") or "")
+        if not session_id:
+            return jsonify({"ok": False, "message": "session_id required"}), 400
+        result = engine.resume_session(session_id)
+        return jsonify(result), (200 if result.get("ok") else 409)
+
+    # ------------------------------------------------------------------
     # data reads
     # ------------------------------------------------------------------
     @app.get("/api/sessions")
