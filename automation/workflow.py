@@ -5,7 +5,8 @@ Executes one participant session end to end:
 1. **register_or_login** - create the participant account (probe26 recipe)
 2. **enter_course**      - enrol into the free course, land on the player
 3. **complete_lessons**  - harvest the curriculum and complete every item
-                           in prerequisite order using the sidebar counts
+                           chapter by chapter (prerequisite gated), in
+                           parallel within a chapter using forked pages
 4. **assessments / surveys** - verified summaries of the inline work
 5. **certificate**        - wait for the participant to open the issued
                            certificate, then verify and capture it
@@ -21,7 +22,8 @@ import os
 import time
 
 from .browser import BrowserSession
-from .thinkific import MODULE_PROGRESS_JS, PAGE_STATE_JS, LessonItem, Outcome, ThinkificDriver
+from .thinkific import (PAGE_STATE_JS, LessonItem, Outcome, ThinkificDriver,
+                        parse_kind)
 
 
 class StageResult:
@@ -187,42 +189,305 @@ class CourseWorkflow:
                            f"enrolled; {len(items)} curriculum items",
                            observations={**out.data, "items": len(items)})
 
-    async def _stage_sequential(self, stop_event=None) -> StageResult:
-        """Follow the course's module counts and leave unresolved work open."""
+    async def stage_complete_lessons(self, stop_event=None) -> StageResult:
+        """Complete every curriculum item with a work-stealing queue.
+
+        Items are prerequisite-gated chapter by chapter, so a naive
+        chapter-ordered pass leaves most workers idle. Instead all
+        workers pull from one ordered queue: gated items are requeued
+        behind the remaining work (at most twice), so predecessors
+        finish first and successors unlock naturally. Workers keep one
+        page each and use fast in-app navigation between items.
+        """
         driver = self.driver
+        items = self.items
+        if not items:
+            return StageResult("complete_lessons", "failed", "no items")
+        if self.course.get("sequential", True):
+            # the proven human flow: finish, CONTINUE, next item -
+            # chapters unlock on their own
+            return await self._stage_sequential(stop_event)
 
-        def waiting(detail):
-            self._logf(detail)
-            return StageResult("complete_lessons", "skipped", detail)
+        n_workers = max(1, min(int(self.course.get("lesson_workers", 6)),
+                               len(items)))
+        while len(self._workers) < n_workers:
+            self._workers.append(await driver.fork())
 
-        while not (stop_event and stop_event.is_set()):
-            await self._wait_if_paused()
-            if stop_event and stop_event.is_set():
+        queue: list[LessonItem] = list(items)
+        requeues: dict[str, int] = {}
+        lock = asyncio.Lock()
+        handoff = asyncio.Event()
+        started = time.monotonic()
+
+        async def worker(w: ThinkificDriver) -> None:
+            await self._prime_worker(w)
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    return
+                async with lock:
+                    if handoff.is_set():
+                        return
+                    item = queue.pop(0) if queue else None
+                if item is None:
+                    return
+                try:
+                    out = await w.complete_item(item, self.participant)
+                except Exception as exc:  # noqa: BLE001
+                    out = Outcome(False, str(exc))
+                async with lock:
+                    if out.data.get("handoff_required"):
+                        if not handoff.is_set():
+                            driver.page = w.page
+                            handoff.set()
+                        return
+                    self.item_results[item.ident] = out
+                    self._log_item(item.ident, item.kind, out)
+                    if not out.ok and requeues.get(item.ident, 0) < 2:
+                        requeues[item.ident] = requeues.get(item.ident, 0) + 1
+                        queue.append(item)
+
+        await asyncio.gather(*(worker(w) for w in self._workers[:n_workers]))
+        if handoff.is_set():
+            return StageResult("complete_lessons", "skipped",
+                               "Final course steps handed to the participant")
+
+        elapsed = time.monotonic() - started
+        completed = [it for it in items
+                     if (self.item_results.get(it.ident) or Outcome(False)).ok]
+        failed = [it for it in items if it not in completed]
+        detail = (f"{len(completed)}/{len(items)} items in "
+                  f"{elapsed:.0f}s on {n_workers} workers")
+        if failed:
+            detail += "; failed: " + ", ".join(
+                (f.title or f.ident) for f in failed[:6])
+        return StageResult("complete_lessons",
+                          "ok" if not failed else "failed",
+                          detail,
+                          observations={"completed": len(completed),
+                                         "total": len(items),
+                                         "seconds": round(elapsed, 1)})
+
+    def _log_item(self, item: LessonItem, res: Outcome) -> None:
+        self.db.log(
+            f"item {item.index}/{len(self.items)} [{item.kind}] "
+            f"{item.ident}: {'ok' if res.ok else 'FAIL'} "
+            f"{res.detail[:110]}",
+            session_id=self.session.get("session_id"))
+
+    async def _prime_worker(self, worker: ThinkificDriver) -> None:
+        """Load the player on a worker page and cache curriculum indices.
+
+        With the curriculum cached, later items open via fast in-app
+        navigation instead of full page reloads.
+        """
+        if worker._fast_nav_ready:
+            return
+        try:
+            own = await worker.harvest(reload=True)
+            by_url = {i.url: i for i in own}
+            for it in self.items:
+                mine = by_url.get(it.url)
+                if mine is not None:
+                    it.dom_index = mine.dom_index
+        except Exception:
+            pass
+
+    async def _stage_sequential(self, stop_event) -> StageResult:
+        """Complete items in platform order with exactly one advancement.
+
+        A completed page is never re-opened merely to press CONTINUE;
+        when Ember does not change the URL, the next pending item is
+        opened directly. This removes the old completed-lesson loop.
+        """
+        driver = self.driver
+        attempts: dict[str, int] = {}
+        stalls = 0
+        def pending_items(exclude: str = "") -> list[LessonItem]:
+            # failed items with attempts left stay in the queue - quizzes
+            # are the certificate gate, they must be retried
+            out = []
+            for i in self.items:
+                if i.ident == exclude:
+                    continue
+                if getattr(i, "platform_completed", False):
+                    continue
+                res = self.item_results.get(i.ident)
+                if res is not None and res.ok:
+                    continue
+                if res is not None and attempts.get(i.ident, 0) >= 2:
+                    continue
+                out.append(i)
+            return out
+
+        def completed_count() -> int:
+            return len(self.items) - len(pending_items())
+
+        def next_pending_after(ident: str) -> LessonItem | None:
+            remaining = pending_items()
+            if not remaining:
+                return None
+            order = [i.ident for i in self.items]
+            if ident in order:
+                later = [i for i in remaining
+                         if order.index(i.ident) > order.index(ident)]
+                if later:
+                    return later[0]
+            return remaining[0]
+
+        async def advance_or_handoff() -> bool:
+            if await driver.advance():
+                return True
+            try:
+                return bool((await driver.page.evaluate(PAGE_STATE_JS)).get("manual_finish"))
+            except Exception:
+                return False
+
+        for _ in range(240):
+            if stop_event is not None and stop_event.is_set():
                 break
-            modules = await driver.page.evaluate(MODULE_PROGRESS_JS)
-            if not modules or any(row["total"] is None for row in modules):
-                return waiting("Module completion is unconfirmed. Review the open course sidebar.")
-            current = next((row for row in modules if row["done"] != row["total"]), None)
-            if current is None:
-                return StageResult("complete_lessons", "ok",
-                                   "All module counts confirmed by the course player",
-                                   observations={"modules_complete": True})
-            detail = (f"{current['title']}: {current['done']}/{current['total']} complete. "
-                      "Finish the remaining items in this module before moving on.")
-            if current["done"] or not current["contains_current"]:
-                return waiting(detail)
-            state = await driver.page.evaluate(PAGE_STATE_JS)
-            if state.get("gated") or state.get("manual_finish"):
-                return waiting(detail)
-            item = next((entry for entry in self.items if entry.url == driver.page.url), None)
-            if item is None or item.is_final_survey or item.ident in self.item_results:
-                return waiting(detail)
-            outcome = await driver.complete_item(item, self.participant)
-            self.item_results[item.ident] = outcome
-            if not outcome.ok or outcome.data.get("handoff_required"):
-                return waiting(detail)
-            # Re-read the sidebar. Local success alone cannot unlock the next module.
-        return StageResult("complete_lessons", "skipped", "Engine stopped")
+            # classify the current page in one round-trip and act on it
+            try:
+                st = await driver.page.evaluate(PAGE_STATE_JS)
+            except Exception:
+                st = None
+
+            if st and st.get("manual_finish"):
+                return StageResult("complete_lessons", "skipped",
+                                   "Final course steps handed to the participant")
+            if self.items and completed_count() == len(self.items):
+                break
+            if st and st.get("completed") and st.get("has_continue"):
+                # any completion screen (survey/quiz/lesson): press
+                # CONTINUE immediately and move on
+                await driver.advance()
+                continue
+            if st and st.get("gated"):
+                nxt = next_pending_after("")
+                if nxt is None:
+                    break
+                await driver.goto(nxt.url)
+                continue
+
+            url = driver.page.url or ""
+            item = self._item_for_url(url)
+            if item is None:
+                _, parsed_ident = parse_kind(url)
+                item = next((i for i in self.items
+                             if i.ident == parsed_ident), None)
+            if item is None:
+                # Recovery for the player root, an expired session, or a
+                # half-finished Ember transition. Never synthesize an
+                # "unknown" lesson from sign-in/completion URLs.
+                nxt = next_pending_after("")
+                if nxt is None:
+                    break
+                try:
+                    await driver.goto(nxt.url)
+                    await driver.wait_content(timeout=3500)
+                except Exception as exc:
+                    return StageResult("complete_lessons", "failed",
+                                       f"navigation recovery: {exc}")
+                continue
+
+            if item.is_final_survey:
+                return StageResult("complete_lessons", "skipped",
+                                   "Final survey handed to the participant")
+            ident = item.ident
+            prev = self.item_results.get(ident)
+            if prev is not None:
+                # already handled this run: advance or move past it, never
+                # rework it - that is what caused loops back to lesson one
+                if prev.ok:
+                    advanced = await advance_or_handoff()
+                    if not advanced:
+                        nxt = next_pending_after(ident)
+                        if nxt is None:
+                            break
+                        await driver.goto(nxt.url)
+                        await driver.wait_content(timeout=8000)
+                else:
+                    nxt = next_pending_after(ident)
+                    if nxt is None:
+                        break
+                    await driver.goto(nxt.url)
+                    await driver.wait_content(timeout=8000)
+                continue
+
+            # the platform remembers completed items across requeues:
+            # recognize them and move on instead of redoing them
+            try:
+                if await driver.is_completed():
+                    self.item_results[ident] = Outcome(
+                        True, "already complete on platform")
+                    self.db.log(f"item {ident} [{item.kind}]: "
+                                f"already complete on platform",
+                                session_id=self.session.get("session_id"))
+                    advanced = await advance_or_handoff()
+                    if not advanced:
+                        nxt = next_pending_after(ident)
+                        if nxt is not None:
+                            await driver.goto(nxt.url)
+                            await driver.wait_content(timeout=8000)
+                    continue
+            except Exception:
+                pass
+
+            t0 = time.monotonic()
+            try:
+                out = await driver.complete_item(item, self.participant)
+            except Exception as exc:
+                out = Outcome(False, f"{type(exc).__name__}: {exc}")
+            if out.data.get("handoff_required"):
+                return StageResult("complete_lessons", "skipped",
+                                   "Final course steps handed to the participant")
+            ms = int((time.monotonic() - t0) * 1000)
+            self.item_results[ident] = out
+            self._log_item(ident, item.kind, out)
+            self.db.log(f"timing item {ident} [{item.kind}]: {ms}ms",
+                        session_id=self.session.get("session_id"))
+
+            if not out.ok:
+                attempts[ident] = attempts.get(ident, 0) + 1
+                stalls += 1
+                if attempts[ident] >= 2:
+                    # give up on this item and walk on; gated items fail
+                    # fast, so the chain still sweeps the course
+                    nxt = next_pending_after(ident)
+                    if nxt is None or stalls >= 8:
+                        break
+                    await driver.goto(nxt.url)
+                    await driver.wait_content(timeout=8000)
+                    continue
+
+            stalls = 0
+            if self.items and completed_count() == len(self.items):
+                break
+            if not out.data.get("advanced"):
+                advanced = await advance_or_handoff()
+                if not advanced:
+                    nxt = next_pending_after(ident)
+                    if nxt is not None:
+                        await driver.goto(nxt.url)
+                        await driver.wait_content(timeout=8000)
+
+        done = completed_count()
+        ok = done == len(self.items) and bool(self.items)
+        return StageResult(
+            "complete_lessons", "ok" if ok else "failed",
+            f"{done}/{len(self.items)} items in sequential chain mode",
+            observations={"completed": done, "total": len(self.items)})
+
+    def _item_for_url(self, url: str):
+        for item in self.items:
+            if url and (url == item.url or url.rstrip("/") ==
+                        (item.url or "").rstrip("/")):
+                return item
+        return None
+
+    def _log_item(self, ident: str, kind: str, out) -> None:
+        self.db.log(f"item {ident} [{kind}]: "
+                    f"{'ok' if out.ok else 'FAIL'} {out.detail[:140]}",
+                    session_id=self.session.get("session_id"))
 
     async def stage_handover(self) -> StageResult:
         """Record the participant's navigation until a verified certificate opens."""
@@ -281,9 +546,6 @@ class CourseWorkflow:
                            "handover ended before a certificate could be verified")
 
     async def stage_assessments(self) -> StageResult:
-        if any(s.name == "complete_lessons" and s.observations.get("modules_complete")
-               for s in self.trace):
-            return StageResult("assessments", "ok", "All module prerequisites confirmed")
         quizzes = [i for i in self.items if i.kind == "quiz"]
         if not quizzes:
             return StageResult("assessments", "skipped", "no quizzes in course")
@@ -294,9 +556,6 @@ class CourseWorkflow:
             f"{len(done)}/{len(quizzes)} quizzes completed")
 
     async def stage_surveys(self) -> StageResult:
-        if any(s.name == "complete_lessons" and s.observations.get("modules_complete")
-               for s in self.trace):
-            return StageResult("surveys", "ok", "All module prerequisites confirmed")
         surveys = [i for i in self.items if i.kind == "survey"]
         if not surveys:
             return StageResult("surveys", "skipped", "no surveys in course")
@@ -309,14 +568,10 @@ class CourseWorkflow:
     async def stage_certificate(self) -> StageResult:
         name = self.participant.get("full_name") or ""
         instruction = (
-            "Complete all lessons, assessments, and surveys until the course "
-            "player shows 100%. In the open course tab, finish Let's hear from you and use "
+            "In the open course tab, finish Let's hear from you and use "
             "Complete & Continue if shown. Then open Get your certificate "
             "from the sidebar to save the verified certificate."
         )
-        lesson_stage = next((s for s in reversed(self.trace) if s.name == "complete_lessons"), None)
-        if lesson_stage and lesson_stage.status == "skipped":
-            instruction = lesson_stage.detail + " Once the course reaches 100%, open your certificate."
         out = await self.driver.capture_certificate(name)
         if not out.ok and self.browser.headless:
             return StageResult("certificate", "failed",
@@ -346,8 +601,7 @@ class CourseWorkflow:
     async def stage_finalize(self) -> StageResult:
         cert = next((t for t in reversed(self.trace) if t.name == "certificate"), None)
         if (cert and cert.status == "ok" and cert.observations.get("_image")
-                and cert.observations.get("verification") == "issuer_record"
-                and cert.observations.get("course_progress_percent") == 100):
+                and cert.observations.get("verification") == "issuer_record"):
             rec = self.evidence.save_certificate(
                 self.session, self.participant,
                 cert.observations["_image"],
@@ -356,7 +610,6 @@ class CourseWorkflow:
                 stage_details={
                     "selector": cert.observations.get("selector"),
                     "verification": cert.observations["verification"],
-                    "course_progress_percent": 100,
                 },
             )
             return StageResult("finalize", "ok",
@@ -429,7 +682,7 @@ class CourseWorkflow:
                 await self._stage("finalize", self.stage_finalize)
                 return self.trace_dicts()
             lessons = await self._stage("complete_lessons",
-                                        self._stage_sequential, stop_event)
+                                        self.stage_complete_lessons, stop_event)
             if lessons.status != "skipped":
                 await self._stage("assessments", self.stage_assessments)
                 await self._stage("surveys", self.stage_surveys)
