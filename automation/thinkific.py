@@ -1385,11 +1385,35 @@ class ThinkificDriver:
             if state.get("selects"):
                 # location/state dropdowns: any Nigerian state answers
                 await self._answer_select(frame, state["selects"])
+            elif not (state.get("choices") or []) and (
+                    state.get("hasTextarea") or state.get("hasInput")):
+                pass  # handled below
             elif state.get("hasTextarea") or state.get("hasInput"):
                 value = self._text_answer(prompt, answers)
                 # DOM-level fill: locator actionability kept missing the
                 # field, so set the value in-page and fire the events
                 filled = await frame.evaluate(FILL_FIELD_JS, [value])
+                if not filled:
+                    # the "Location" question is a TYPED input even when a
+                    # select exists elsewhere - try every field on the page
+                    filled = await frame.evaluate("""(value) => {
+                        const fields = document.querySelectorAll(
+                          'textarea, input[type="text"], input[type="tel"],'
+                          + ' input:not([type]), [contenteditable="true"]');
+                        for (const f of fields) {
+                          if (f.offsetParent === null) continue;
+                          f.focus();
+                          f.value = value;
+                          f.dispatchEvent(new Event('input',
+                            {bubbles: true}));
+                          f.dispatchEvent(new Event('change',
+                            {bubbles: true}));
+                          f.dispatchEvent(new Event('blur',
+                            {bubbles: true}));
+                          return true;
+                        }
+                        return false;
+                    }""", [value])
                 if not filled:
                     return Outcome(False,
                                    "no fillable field on survey page",
