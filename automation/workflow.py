@@ -187,7 +187,7 @@ class CourseWorkflow:
                            f"enrolled; {len(items)} curriculum items",
                            observations={**out.data, "items": len(items)})
 
-    async def stage_complete_lessons(self, stop_event=None) -> StageResult:
+    async def _stage_sequential(self, stop_event=None) -> StageResult:
         """Follow the course's module counts and leave unresolved work open."""
         driver = self.driver
 
