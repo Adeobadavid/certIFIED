@@ -84,6 +84,23 @@ PREREQ_JS = """
 """
 
 # Curriculum harvest: chapter headers + lesson anchors in DOM order.
+MODULE_PROGRESS_JS = r"""
+() => Array.from(document.querySelectorAll('.course-player__chapter-item__header'), header => {
+  const text = (header.innerText || header.textContent || '').replace(/\s+/g, ' ').trim();
+  const match = text.match(/(\d+)\s*\/\s*(\d+)(?:\s+completed?)?\s*$/i);
+  const done = match ? Number(match[1]) : null;
+  const total = match ? Number(match[2]) : null;
+  const chapter = header.closest('.course-player__chapters-item');
+  const links = chapter ? Array.from(chapter.querySelectorAll('a[href]')) : [];
+  return {
+    title: match ? text.slice(0, match.index).trim() : text,
+    done,
+    total: total > 0 && done <= total ? total : null,
+    contains_current: links.some(link => link.href === location.href)
+  };
+})
+"""
+
 CURRICULUM_JS = """
 () => {
   const nodes = Array.from(document.querySelectorAll(
@@ -376,27 +393,13 @@ class ThinkificDriver:
     # ------------------------------------------------------------------
     # low level navigation
     # ------------------------------------------------------------------
-    async def goto(self, url: str, timeout: int | None = None,
-                   tries: int = 3) -> str:
-        """Navigate with retries - the host is occasionally flaky.
-
-        Each navigation re-rolls Cloudflare's verdict: if the interstitial
-        survives the challenge handler, the page is reloaded until it
-        clears (a fresh verdict comes with every load).
-        """
-        timeout = timeout or self.timeout_ms
-        last: Exception | None = None
-        for attempt in range(tries):
-            try:
-                await self.page.goto(url, wait_until="domcontentloaded",
-                                     timeout=timeout)
-                await self._pass_challenge()
-                return self.page.url
-            except Exception as exc:  # noqa: BLE001
-                last = exc
-                self.log(f"navigation failed ({attempt + 1}/{tries}): {exc}")
-                await asyncio.sleep(2 + attempt * 2)
-        raise RuntimeError(f"could not load {url}: {last}")
+    async def goto(self, url: str, timeout: int | None = None) -> str:
+        """Navigate once, keeping an already-open destination in place."""
+        if self.page.url != url:
+            await self.page.goto(url, wait_until="domcontentloaded",
+                                 timeout=timeout or self.timeout_ms)
+        await self._pass_challenge()
+        return self.page.url
 
     async def _is_challenged(self, page: Page | None = None) -> bool:
         page = page or self.page
@@ -412,33 +415,40 @@ class ThinkificDriver:
 
     async def _pass_challenge(self, page: Page | None = None,
                               max_rounds: int = 8) -> None:
-        """Get through Cloudflare's 'Verify you are human' interstitial.
-
-        The verdict is drawn per connection: managed challenges often
-        self-resolve in a few seconds, otherwise the cookies are dropped
-        and the page reloaded to draw a fresh one. Clicking the widget
-        only helps once it has fully rendered, so it stays a last resort.
-        """
+        """Get through Cloudflare's interstitial permanently enough for
+        the run: patience first, then SeleniumBase solve_captcha() on the
+        managed Turnstile, then cookie-reroll + reload + widget click to
+        draw a fresh verdict. Manual verification still allowed as a
+        fallback window before each reroll."""
         page = page or self.page
         for rnd in range(max_rounds):
             if not await self._is_challenged(page):
                 return
             if rnd < 2:
-                # ~20 s of patience: a clean verdict self-resolves, and a
-                # human watching the visible window can click through
-                await asyncio.sleep(10000/1000)
+                # a clean verdict usually self-resolves in seconds
+                await asyncio.sleep(10)
                 continue
             if rnd in (2, 3) and self._solve_captcha is not None:
-                # SeleniumBase CDP solves the managed challenge directly -
-                # no cookie reroll needed
                 try:
                     await self._solve_captcha()
                 except Exception:
                     pass
-                await asyncio.sleep(5000/1000)
+                await asyncio.sleep(5)
                 if not await self._is_challenged(page):
                     return
                 continue
+            if rnd == 4:
+                # long manual window: a human watching can click through
+                self.log("Waiting for manual verification in the current tab")
+                deadline = time.monotonic() + 60
+                while await self._is_challenged(page):
+                    if page.is_closed():
+                        raise RuntimeError("Verification tab closed")
+                    if time.monotonic() >= deadline:
+                        break
+                    await asyncio.sleep(1)
+                if not await self._is_challenged(page):
+                    return
             # reroll the verdict: fresh cookies + reload draws a new one
             try:
                 await page.context.clear_cookies()
@@ -464,31 +474,7 @@ class ThinkificDriver:
                     except Exception:
                         pass
                     break
-            await asyncio.sleep(10000/1000)
-        if not await self._is_challenged(page):
-            return
-        # last resort: let SeleniumBase solve the captcha, then click
-        # the rendered widget box and wait it out
-        if self._solve_captcha is not None:
-            try:
-                await self._solve_captcha()
-            except Exception:
-                pass
-        for frame in page.frames:
-            try:
-                el = await frame.frame_element()
-                box = await el.bounding_box()
-            except Exception:
-                continue
-            if (box and 100 < box["width"] < 500
-                    and 40 < box["height"] < 120):
-                try:
-                    await page.mouse.click(box["x"] + 24,
-                                          box["y"] + box["height"] / 2)
-                except Exception:
-                    pass
-                break
-        await asyncio.sleep(5000/1000)
+            await asyncio.sleep(10)
 
     async def wait_content(self, timeout: int = 30000) -> bool:
         try:
@@ -1049,37 +1035,31 @@ class ThinkificDriver:
     async def _complete_video(self, item: LessonItem) -> Outcome:
         state: dict = {}
         frame = self.page.main_frame
-        for attempt in range(3):
-            deadline = time.time() + (5 if attempt == 0 else 4)
-            while time.time() < deadline:
-                # Refresh the frame on every poll: Ember replaces it when
-                # moving between lessons.
-                frame = await self._video_frame()
-                try:
-                    state = await frame.evaluate(VIDEO_STATE_JS)
-                except Exception:
-                    state = {}
-                if state.get("ok") and state.get("duration"):
-                    break
-                # nudge the player awake: some embeds only attach the
-                # video element after a play() call or user gesture
-                if not state.get("ok"):
-                    try:
-                        await frame.evaluate("""() => {
-                          const v = document.querySelector('video');
-                          if (v) { v.muted = true;
-                                   const p = v.play();
-                                   if (p && p.catch) p.catch(() => {});
-                                   v.pause(); }
-                        }""")
-                    except Exception:
-                        pass
-                await asyncio.sleep(0.2)
+        deadline = time.time() + 13
+        while time.time() < deadline:
+            # Refresh the frame on every poll: Ember replaces it when
+            # moving between lessons.
+            frame = await self._video_frame()
+            try:
+                state = await frame.evaluate(VIDEO_STATE_JS)
+            except Exception:
+                state = {}
             if state.get("ok") and state.get("duration"):
                 break
-            if attempt < 2:
-                await self.goto(item.url)
-                await self.wait_content(timeout=5000)
+            # nudge the player awake: some embeds only attach the
+            # video element after a play() call or user gesture
+            if not state.get("ok"):
+                try:
+                    await frame.evaluate("""() => {
+                      const v = document.querySelector('video');
+                      if (v) { v.muted = true;
+                               const p = v.play();
+                               if (p && p.catch) p.catch(() => {});
+                               v.pause(); }
+                    }""")
+                except Exception:
+                    pass
+            await asyncio.sleep(0.2)
         if not (state.get("ok") and state.get("duration")):
             return Outcome(False, "video metadata unavailable",
                            {"state": state})
@@ -1380,8 +1360,7 @@ class ThinkificDriver:
                          and not state.get("hasTextarea")
                          and not state.get("selects")
                          and not state.get("hasInput")):
-            # half-rendered or completion screen: one quick reload
-            await self.goto(item.url)
+            # Allow the existing survey widget to finish rendering.
             await asyncio.sleep(800/1000)
             st1 = await self.page.evaluate(PAGE_STATE_JS)
             if st1 and st1.get("completed"):
@@ -1400,9 +1379,9 @@ class ThinkificDriver:
         for q in range(20):
             prompt = state.get("text", "")
             progress = state.get("progress") or ""
-            self.db and self.db.log(
-                f"survey q{answered + 1} {progress} prompt={prompt[:60]!r}",
-                session_id=self.participant.get("session_id"))
+            if self.db is not None:
+                self.db.log(
+                    f"survey q{answered + 1} {progress} prompt={prompt[:60]!r}")
             if state.get("selects"):
                 # location/state dropdowns: any Nigerian state answers
                 await self._answer_select(frame, state["selects"])
@@ -1725,6 +1704,9 @@ class ThinkificDriver:
             self._completed_course_page = None
             for course_page in course_pages:
                 try:
+                    modules = await course_page.evaluate(MODULE_PROGRESS_JS)
+                    if any(row["total"] is None or row["done"] != row["total"] for row in modules):
+                        return Outcome(False, "Waiting for all module prerequisites")
                     complete = await course_page.evaluate(r"""() => {
                         const label = document.querySelector('.course-progress__percent-complete');
                         return !!label && /^100\s*%\s*(complete)?$/i.test(label.innerText.trim())

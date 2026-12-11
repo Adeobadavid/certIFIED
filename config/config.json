@@ -24,7 +24,7 @@
     "goto_profile_dashboard_for_certificate": true
   },
   "batch": {
-    "parallel": 1,
+    "parallel": 5,
     "sessions_per_batch": 5,
     "interval_seconds": 0,
     "max_retries_per_session": 2,

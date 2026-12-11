@@ -17,6 +17,21 @@ from data.database import Database
 
 
 class TestCertificateCapture(unittest.IsolatedAsyncioTestCase):
+    async def test_partial_module_blocks_forward_navigation(self):
+        workflow = CourseWorkflow.__new__(CourseWorkflow)
+        workflow._wait_if_paused = AsyncMock()
+        workflow._logf = Mock()
+        workflow.driver = Mock()
+        workflow.driver.page.evaluate = AsyncMock(return_value=[
+            {"title": "Welcome", "done": 2, "total": 3, "contains_current": False},
+            {"title": "Next", "done": 0, "total": 11, "contains_current": True},
+        ])
+        result = await workflow.stage_complete_lessons()
+        self.assertEqual(result.status, "skipped")
+        self.assertIn("Welcome: 2/3", result.detail)
+        workflow.driver.complete_item.assert_not_called()
+        workflow.driver.page.goto.assert_not_called()
+
     async def test_only_verified_issuer_artwork_is_captured(self):
         recipient = "Test Participant"
         record_url = f"{PLATFORM}/certificates/test-id"

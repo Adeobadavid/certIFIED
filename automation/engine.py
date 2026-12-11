@@ -192,7 +192,7 @@ class Engine:
 
     async def _resume_session_async(self, session_id: str) -> None:
         from .browser import BrowserSession
-        from .thinkific import SIGN_IN
+        from .thinkific import MODULE_PROGRESS_JS, SIGN_IN
         session = self.db.get_session(session_id)
         if not session:
             return
@@ -225,9 +225,24 @@ class Engine:
             closed = asyncio.Event()
             browser.page.on("close", lambda *_: closed.set())
             started = time.monotonic()
+            last_checkpoint = None
             while not closed.is_set():
                 if time.monotonic() - started > 1800:  # 30 min cap
                     break
+                try:
+                    modules = await browser.page.evaluate(MODULE_PROGRESS_JS)
+                except Exception:
+                    modules = []
+                if modules and all(m["total"] is not None for m in modules):
+                    remaining = next((m for m in modules if m["done"] < m["total"]), None)
+                    checkpoint = (
+                        f"Continue in {remaining['title']} "
+                        f"({remaining['done']}/{remaining['total']} complete)"
+                        if remaining else "All modules complete"
+                    )
+                    if checkpoint != last_checkpoint:
+                        self.db.log(checkpoint, session_id=session_id)
+                        last_checkpoint = checkpoint
                 try:
                     out = await driver.capture_certificate(recipient)
                 except Exception:
