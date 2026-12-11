@@ -149,12 +149,18 @@ SURVEY_STATE_JS = """
     };
   });
   const ta = root.querySelector('textarea');
-  const inp = root.querySelector('textarea, input[type="text"], '
-                                + 'input[type="tel"], input:not([type])');
-  const selects = Array.from(root.querySelectorAll('select')).map((s, i) => ({
-    idx: i,
-    options: Array.from(s.options).map(o => (o.text || '').trim()),
-  }));
+  // ALL visible text/tel inputs - the survey shows one question at a time
+  // and the phone field is a typed input, not the first control on the page
+  const inps = Array.from(root.querySelectorAll(
+    'input[type="text"], input[type="tel"], input:not([type])'))
+    .filter(el => el.offsetParent !== null && !el.disabled);
+  const inp = inps[0] || null;
+  const selects = Array.from(root.querySelectorAll('select'))
+    .filter(el => el.offsetParent !== null)
+    .map((s, i) => ({
+      idx: i,
+      options: Array.from(s.options).map(o => (o.text || '').trim()),
+    }));
   const buttons = Array.from(root.querySelectorAll('button')).map(b => ({
     text: (b.innerText || '').trim().replace(/\\s+/g, ' '),
     disabled: !!b.disabled,
@@ -249,7 +255,7 @@ FILL_FIELD_JS = """
                 'input:not([type])', 'input'];
   for (const s of sels) {
     for (const el of root.querySelectorAll(s)) {
-      // skip hidden/disabled fields; React/Angular controlled inputs need
+      // fill the VISIBLE field; React/Angular controlled inputs need
       // the native setter so the framework's value tracker sees the change
       if (el.offsetParent === null || el.disabled) continue;
       const proto = Object.getPrototypeOf(el);
