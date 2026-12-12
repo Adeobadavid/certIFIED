@@ -1568,6 +1568,11 @@ class ThinkificDriver:
 
     def _text_answer(self, prompt: str, answers: dict) -> str:
         p = prompt.lower()
+        # operator-provided answers win: the 6 "Let's hear from you"
+        # questions (and any revealed answer) are stored in answers_memory
+        for key, val in (self.memory or {}).items():
+            if val and key and key[:40].lower() in p:
+                return val
         if ("state" in p or "location" in p or "live" in p
                 or "region" in p):
             # any Nigerian state, drawn at random each time

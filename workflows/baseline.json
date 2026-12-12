@@ -2,69 +2,106 @@
   "stages": [
     {
       "name": "register_or_login",
-      "status": "failed",
-      "detail": "sign-up form never rendered / sign in rejected",
-      "url": "https://course.msmehub.org/users/sign_up",
-      "observations": {}
-    },
-    {
-      "name": "register_or_login",
-      "status": "failed",
-      "detail": "sign-up form never rendered / sign in rejected",
-      "url": "https://course.msmehub.org/users/sign_up",
-      "observations": {}
-    },
-    {
-      "name": "register_or_login",
       "status": "ok",
-      "detail": "registered kurfi.alawese@icloud.com",
-      "url": "https://course.msmehub.org/collections",
+      "detail": "signed in omidokun.asomugha@ymail.com",
+      "url": "https://course.msmehub.org/enrollments",
       "observations": {
-        "url": "https://course.msmehub.org/collections"
+        "url": "https://course.msmehub.org/enrollments"
       }
     },
     {
       "name": "enter_course",
       "status": "ok",
       "detail": "enrolled; 66 curriculum items",
-      "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
+      "url": "https://course.msmehub.org/courses/take/YEP",
       "observations": {
-        "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
+        "url": "https://course.msmehub.org/courses/take/YEP",
         "items": 66
       }
     },
     {
       "name": "complete_lessons",
-      "status": "skipped",
-      "detail": "Final survey handed to the participant",
-      "url": "https://course.msmehub.org/courses/take/YEP/surveys/72020029-let-s-hear-from-you",
+      "status": "ok",
+      "detail": "66/66 items in sequential chain mode",
+      "url": "https://course.msmehub.org/courses/take/YEP",
+      "observations": {
+        "completed": 66,
+        "total": 66
+      }
+    },
+    {
+      "name": "assessments",
+      "status": "failed",
+      "detail": "0/10 quizzes completed",
+      "url": "https://course.msmehub.org/courses/take/YEP",
       "observations": {}
     },
     {
-      "name": "awaiting_certificate",
-      "status": "waiting",
-      "detail": "In the open course tab, finish Let's hear from you and use Complete & Continue if shown. Then open Get your certificate from the sidebar to save the verified certificate.",
-      "url": "https://course.msmehub.org/courses/take/YEP/surveys/72020029-let-s-hear-from-you",
+      "name": "assessments",
+      "status": "failed",
+      "detail": "0/10 quizzes completed",
+      "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
+      "observations": {}
+    },
+    {
+      "name": "assessments",
+      "status": "failed",
+      "detail": "0/10 quizzes completed",
+      "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
+      "observations": {}
+    },
+    {
+      "name": "assessments",
+      "status": "failed",
+      "detail": "0/10 quizzes completed",
+      "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
+      "observations": {}
+    },
+    {
+      "name": "surveys",
+      "status": "failed",
+      "detail": "0/2 surveys completed",
+      "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
+      "observations": {}
+    },
+    {
+      "name": "surveys",
+      "status": "failed",
+      "detail": "0/2 surveys completed",
+      "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
+      "observations": {}
+    },
+    {
+      "name": "surveys",
+      "status": "failed",
+      "detail": "0/2 surveys completed",
+      "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
+      "observations": {}
+    },
+    {
+      "name": "surveys",
+      "status": "failed",
+      "detail": "0/2 surveys completed",
+      "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
       "observations": {}
     },
     {
       "name": "certificate",
       "status": "ok",
-      "detail": "Verified issuer certificate captured",
-      "url": "https://course.msmehub.org/courses/take/YEP/quizzes/71890162-lesson-assessment",
+      "detail": "certificate page captured",
+      "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
       "observations": {
-        "width": 928,
-        "height": 655,
-        "selector": "IMG",
-        "verification": "issuer_record",
-        "url": "https://course.msmehub.org/certificates/irv3dyduf8"
+        "width": 935,
+        "height": 526,
+        "selector": "iframe[IFRAME]",
+        "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course"
       }
     },
     {
       "name": "finalize",
       "status": "ok",
-      "detail": "evidence saved: C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261210-131629_507DFC_Kurfi_Alawese.png",
-      "url": "https://course.msmehub.org/courses/take/YEP/quizzes/71890162-lesson-assessment",
+      "detail": "evidence saved: C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261212-045413086839_DC7031_Omidokun_Asomugha.png",
+      "url": "https://course.msmehub.org/courses/take/YEP/lessons/74933590-welcome-to-the-youth-empowered-programme-course",
       "observations": {}
     }
   ],

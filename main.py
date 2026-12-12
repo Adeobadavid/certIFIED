@@ -257,6 +257,28 @@ def create_app() -> Flask:
         return jsonify({"ok": True, "provider": "local", "report": local,
                         "provider_status": provider_status})
 
+    @app.get("/api/survey-answers")
+    def api_survey_answers():
+        """Stored operator answers for survey questions (e.g. the six
+        "Let's hear from you" questions), reused by every future loop."""
+        rows = db.query("SELECT question, answer FROM answers_memory"
+                        " ORDER BY updated_at DESC")
+        return jsonify(rows)
+
+    @app.post("/api/survey-answers")
+    def api_save_survey_answers():
+        body = request.get_json(silent=True) or {}
+        items = body.get("answers") or []
+        saved = 0
+        for it in items:
+            q = str((it or {}).get("question") or "").strip()
+            a = str((it or {}).get("answer") or "").strip()
+            if q and a:
+                db.remember_answer(q, a)
+                saved += 1
+        db.log(f"Stored {saved} survey answer(s) for future loops")
+        return jsonify({"ok": True, "saved": saved})
+
     @app.get("/api/baseline")
     def api_baseline():
         from workflows import analyzer
