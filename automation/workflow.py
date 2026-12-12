@@ -550,7 +550,7 @@ class CourseWorkflow:
                       or "certificate of" in body
                       or "certificate" in (page.url or "").lower())
                         and not cert_detail):
-                    out = await self.driver.capture_certificate()
+                    out = await self.driver.capture_certificate((self.participant or {}).get("full_name") or "")
                     if out.ok:
                         cert_detail = out.detail
                         cert_data = dict(out.data or {})
@@ -590,7 +590,7 @@ class CourseWorkflow:
             f"{len(done)}/{len(surveys)} surveys completed")
 
     async def stage_certificate(self) -> StageResult:
-        out = await self.driver.capture_certificate()
+        out = await self.driver.capture_certificate((self.participant or {}).get("full_name") or "")
         if out.ok:
             return StageResult("certificate", "ok", out.detail,
                               observations=out.data)

@@ -1,7 +1,21 @@
 {
-  "updated_at": "2026-12-12T05:08:37",
-  "count": 16,
+  "updated_at": "2026-12-12T05:22:27",
+  "count": 17,
   "certificates": [
+    {
+      "id": 18,
+      "session_id": "BATCH-20261212-052115356930-S001-224283",
+      "participant_name": "Omidokun Asomugha",
+      "batch_id": "BATCH-20261212-052115356930",
+      "year": "2026",
+      "week": "WEEK_50",
+      "image_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261212-052115356930_224283_Omidokun_Asomugha.png",
+      "metadata_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261212-052115356930_224283_Omidokun_Asomugha.json",
+      "sha256": "db88c345b5ae2fa55d603f207c0148ae4615418fb743e6446dea284c0f7d22c8",
+      "image_width": 1351,
+      "image_height": 1035,
+      "captured_at": "2026-12-12T05:22:27"
+    },
     {
       "id": 17,
       "session_id": "BATCH-20261212-050508246551-S001-38DA08",

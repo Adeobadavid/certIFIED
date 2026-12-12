@@ -1764,6 +1764,32 @@ class ThinkificDriver:
             return Outcome(False, "certificate never rendered on any page",
                            {"url": target.url})
         target = chosen
+        # ACCURATE SNIP: on the issuer /certificates/<id> record page,
+        # screenshot ONLY the artwork element (the exact snip the
+        # BATCH-20261211-132114 capture used) - never the whole page
+        from .certificate import VERIFIED_ARTWORK, is_issuer_record
+        if is_issuer_record(target.url or "", PLATFORM):
+            try:
+                handle = await target.evaluate_handle(
+                    VERIFIED_ARTWORK,
+                    {"issuer": PLATFORM, "recipient": recipient or ""})
+                element = handle.as_element()
+                if element is not None:
+                    box = await element.bounding_box()
+                    if box:
+                        shot = await element.screenshot(timeout=5000)
+                        await handle.dispose()
+                        return Outcome(
+                            True, "Verified issuer certificate captured",
+                            {"_image": shot,
+                             "width": round(box["width"]),
+                             "height": round(box["height"]),
+                             "selector": "issuer_artwork",
+                             "verification": "issuer_record",
+                             "url": target.url})
+                await handle.dispose()
+            except Exception:
+                pass
         try:
             shot, details = await self._best_certificate(target)
             if shot is None:
