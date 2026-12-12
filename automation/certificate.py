@@ -26,7 +26,8 @@ VERIFIED_ARTWORK = r"""
   const normalize = value => value.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase();
   const matchesRecord = root => {
     const text = normalize(root.innerText || '');
-    const student = text.match(/\b(?:student|recipient)\s*:\s*(.+?)(?=\s+\b(?:school|course|certificate\s+id|issued|expires)\s*:|$)/u);
+    const student = text.match(/\b(?:student|recipient)\s*:\s*(.+?)(?=\s+\b(?:school|course|certificate\s+id|issued|expires)\s*:|$)/u)
+      || text.match(/presented to\s+(.+?)(?=\s+(?:for|organised|organized)\b|$)/u);
     const course = /\bcourse\s*:\s*(?:the\s+)?youth\s+empowered\s+program(?:me)?(?=\s+\b(?:certificate\s+id|issued|expires)\s*:|$)/u;
     const ids = [...text.matchAll(/\bcertificate\s+id\s*:\s*([a-z0-9_-]+)/gu)];
     return student && student[1] === normalize(recipient) && course.test(text)
