@@ -1698,38 +1698,77 @@ class ThinkificDriver:
             return Outcome(False, f"certificate button click failed: {exc}")
         await asyncio.sleep(1200/1000)
         pages = self.page.context.pages
-        target = pages[-1] if len(pages) > before else self.page
+        # the certificate opens in its OWN tab; prefer any tab whose URL
+        # says certificate over blindly taking the newest tab (which may
+        # still be the video lesson)
+        target = None
+        for p in pages:
+            if "certificate" in (p.url or "").lower():
+                target = p
+                break
+        if target is None and len(pages) > before:
+            target = pages[-1]
+        if target is None:
+            target = self.page
+        if target is self.page and "certificate" not in (
+                target.url or "").lower():
+            # same-tab Ember navigation did not happen: click again with a
+            # real pointer event on the anchor/button
+            try:
+                link = self.page.locator(
+                    "a, button, [role='button']").filter(
+                    has_text=re.compile(r"get\s*your\s*certificate",
+                                        re.I)).first
+                await link.click(timeout=4000, force=True)
+                await asyncio.sleep(1200/1000)
+                for p in self.page.context.pages:
+                    if "certificate" in (p.url or "").lower():
+                        target = p
+                        break
+            except Exception:
+                pass
         try:
             await target.wait_for_load_state("domcontentloaded", timeout=8000)
         except Exception:
             pass
         await asyncio.sleep(600/1000)
-        # The certificate renders on its own page (embedded PDF / card).
-        # Wait until it is visible, then simply shoot the page.
-        ready = False
+        # IDENTIFICATION SCRIPT: nothing is saved until a page is
+        # recognised as the certificate - a video lesson page, the sign-in
+        # page or the dashboard never are. Every open tab is checked; the
+        # first tab showing certificate artwork/text wins.
+        IDENT_JS = """() => {
+            const body = (document.body.innerText || '').toLowerCase();
+            const art = document.querySelector(
+              'img[src*="certificate" i], canvas, [class*="certificate"]'
+              + ' img, iframe[src*="pdf" i], object[data], embed');
+            const text = /certificate of (participation|completion|achievement)/.test(body)
+              || (/you.{0,3}ve completed the course/i.test(body)
+                  && /certificate/i.test(body));
+            return {art: !!art, text: text,
+                    url: /certificate/i.test(location.pathname)};
+        }"""
+        chosen = None
         for _ in range(6):
-            try:
-                body = ((await target.inner_text("body")) or "").lower()
-            except Exception:
-                body = ""
-            has_media = False
-            try:
-                has_media = bool(await target.evaluate("""() => !!(
-                    document.querySelector(
-                      'iframe[src*="pdf" i], object[data], embed, canvas,'
-                    + ' img[src*="certificate" i]'))"""))
-            except Exception:
-                pass
-            if "certificate" in body or has_media:
-                ready = True
+            for p in list(self.page.context.pages):
+                try:
+                    d = await p.evaluate(IDENT_JS)
+                except Exception:
+                    continue
+                if d.get("art") or d.get("text") or d.get("url"):
+                    chosen = p
+                    break
+            if chosen:
                 break
             await asyncio.sleep(500/1000)
-        if not ready:
-            return Outcome(False, "certificate never rendered on page",
+        if chosen is None:
+            return Outcome(False, "certificate never rendered on any page",
                            {"url": target.url})
+        target = chosen
         try:
             shot, details = await self._best_certificate(target)
             if shot is None:
+                # identified by text/URL but no artwork element: shoot the
+                # viewport of the identified certificate page only
                 shot = await target.screenshot(full_page=False)
                 details = {"selector": "page-viewport",
                            "width": target.viewport_size.get("width", 1366)
@@ -1752,8 +1791,8 @@ class ThinkificDriver:
     async def _best_certificate(self, page: Page):
         """Pick a genuinely large, certificate-shaped element and shoot it."""
         candidates = []
-        for selector in ("img", "canvas", "[class*='certificate']",
-                         "[id*='certificate']", "iframe"):
+        for selector in ("[class*='certificate']", "[id*='certificate']",
+                          "img", "canvas", "iframe"):
             try:
                 locs = page.locator(selector)
                 count = min(await locs.count(), 30)
@@ -1764,6 +1803,10 @@ class ThinkificDriver:
                 try:
                     if not await loc.is_visible():
                         continue
+                    if selector == "iframe":
+                        src = ((await loc.get_attribute("src")) or "").lower()
+                        if any(t in src for t in ("wistia", "youtube", "vimeo", "video", "player")):
+                            continue  # lesson video, not the cert
                     tag = (await loc.evaluate("e => e.tagName") or "").upper()
                     if tag in ("I", "SVG", "PATH", "USE", "SPAN", "A", "BUTTON"):
                         continue
