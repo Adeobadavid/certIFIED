@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261212-111413755870-S001-8037FE",
+  "batch_id": "BATCH-20261212-111413755870",
+  "participant_name": "Elijah Ezeiru",
+  "participant_email": "elijah.ezeiru@zoho.com",
+  "date": "2026-12-12",
+  "time": "11:44:04",
+  "datetime": "2026-12-12T11:44:04",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261212-111413755870_8037FE_Elijah_Ezeiru.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "ffa7681efde70bce5c559569acfc79c08aaeccf0b93d2bbed727b92df3fbe5fb",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

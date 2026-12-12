@@ -1046,8 +1046,17 @@ class ThinkificDriver:
             if state.get("selects"):
                 await self._answer_select(frame, state["selects"])
             elif state.get("hasTextarea") or state.get("hasInput"):
-                value = self._text_answer(state.get("text", ""), answers)
-                await frame.evaluate(FILL_FIELD_JS, [value])
+                # input-field question: SKIP via the survey's own skip
+                # control when one exists, else fill it
+                skipped = await frame.evaluate("""() => {
+                    const b = Array.from(document.querySelectorAll(
+                        'button, a')).find(x => /skip/i.test(
+                        x.innerText || ''));
+                    if (b && !b.disabled) { b.click(); return true; }
+                    return false; }""")
+                if not skipped:
+                    value = self._text_answer(state.get("text", ""), answers)
+                    await frame.evaluate(FILL_FIELD_JS, [value])
             else:
                 choices = state.get("choices") or []
                 hit = self._survey_choice(choices,
@@ -1544,6 +1553,15 @@ class ThinkificDriver:
             confirmed = await self._confirm(frame,
                                             prefer_skip=(not fixed)
                                             or skip_input)
+            if not confirmed and skip_input:
+                # last resort for input-field questions: click the
+                # survey's own SKIP control directly
+                confirmed = await frame.evaluate("""() => {
+                    const b = Array.from(document.querySelectorAll(
+                        'button, a')).find(x => /skip/i.test(
+                        x.innerText || ''));
+                    if (b && !b.disabled) { b.click(); return true; }
+                    return false; }""")
             kind = ("sel" if state.get("selects")
                     else "ta" if state.get("hasTextarea") else "radio")
             steps.append(kind + f"#confirm={'ok' if confirmed else 'fail'}")
@@ -1561,7 +1579,15 @@ class ThinkificDriver:
                              and not state.get("hasTextarea")
                              and not state.get("selects")
                              and not state.get("hasInput")):
-                break
+                # stale frame after an Ember re-render: re-acquire the
+                # live widget before giving up on this survey
+                frame, state = await self._survey_target()
+                if not state or (not state.get("choices")
+                                 and not state.get("hasTextarea")
+                                 and not state.get("selects")
+                                 and not state.get("hasInput")):
+                    break
+                continue
             next_prompt = state.get("text", "")
             repeats = repeats + 1 if next_prompt == last_prompt else 0
             last_prompt = next_prompt

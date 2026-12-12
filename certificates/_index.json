@@ -1,7 +1,21 @@
 {
-  "updated_at": "2026-12-12T10:52:27",
-  "count": 30,
+  "updated_at": "2026-12-12T11:44:04",
+  "count": 31,
   "certificates": [
+    {
+      "id": 32,
+      "session_id": "BATCH-20261212-111413755870-S001-8037FE",
+      "participant_name": "Elijah Ezeiru",
+      "batch_id": "BATCH-20261212-111413755870",
+      "year": "2026",
+      "week": "WEEK_50",
+      "image_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261212-111413755870_8037FE_Elijah_Ezeiru.png",
+      "metadata_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261212-111413755870_8037FE_Elijah_Ezeiru.json",
+      "sha256": "ffa7681efde70bce5c559569acfc79c08aaeccf0b93d2bbed727b92df3fbe5fb",
+      "image_width": 928,
+      "image_height": 655,
+      "captured_at": "2026-12-12T11:44:04"
+    },
     {
       "id": 31,
       "session_id": "BATCH-20261212-102541500674-S002-005AE2",
