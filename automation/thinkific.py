@@ -1026,18 +1026,39 @@ class ThinkificDriver:
         document-wide mark-complete control."""
         await self.goto(item.url)
         await asyncio.sleep(3)
-        # wait up to 24s for a video with a real duration to appear
+        # wait up to 24s for a video element; PLAY it first (duration is
+        # 0 until play() triggers the load), then wait for metadata
         frame = None
         for _ in range(12):
             for f in list(self.page.frames):
                 try:
-                    ready = await f.evaluate(
-                        "() => { const v = document.querySelector('video');"
-                        " return !!(v && v.duration > 0); }")
+                    has = await f.evaluate(
+                        "() => !!document.querySelector('video')")
                 except Exception:
                     continue
-                if ready:
-                    frame = f
+                if not has:
+                    continue
+                try:
+                    await f.evaluate("""() => {
+                        const v = document.querySelector('video');
+                        v.muted = true;
+                        const p = v.play();
+                        if (p && p.catch) p.catch(() => {});
+                    }""")
+                except Exception:
+                    pass
+                for _ in range(6):
+                    try:
+                        ready = await f.evaluate(
+                            "() => { const v = document.querySelector('video');"
+                            " return !!(v && v.duration > 0); }")
+                    except Exception:
+                        ready = False
+                    if ready:
+                        frame = f
+                        break
+                    await asyncio.sleep(2)
+                if frame is not None:
                     break
             if frame is not None:
                 break
@@ -1075,6 +1096,14 @@ class ThinkificDriver:
             try:
                 await self.page.goto(src, wait_until="domcontentloaded",
                                      timeout=30000)
+                try:
+                    await self.page.evaluate("""() => {
+                        const v = document.querySelector('video');
+                        if (v) { v.muted = true;
+                          const p = v.play();
+                          if (p && p.catch) p.catch(() => {}); } }""")
+                except Exception:
+                    pass
                 for _ in range(12):
                     ready = await self.page.evaluate(
                         "() => { const v = document.querySelector('video');"
@@ -1248,6 +1277,15 @@ class ThinkificDriver:
                     state = {}
                 if state.get("ok") and state.get("duration"):
                     break
+                # duration stays 0 until play() triggers the load
+                try:
+                    await frame.evaluate("""() => {
+                        const v = document.querySelector('video');
+                        if (v) { v.muted = true;
+                          const p = v.play();
+                          if (p && p.catch) p.catch(() => {}); } }""")
+                except Exception:
+                    pass
                 await asyncio.sleep(0.2)
             if state.get("ok") and state.get("duration"):
                 break
