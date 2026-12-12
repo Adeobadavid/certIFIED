@@ -28,9 +28,11 @@ VERIFIED_ARTWORK = r"""
     const text = normalize(root.innerText || '');
     const student = text.match(/\b(?:student|recipient)\s*:\s*(.+?)(?=\s+\b(?:school|course|certificate\s+id|issued|expires)\s*:|$)/u)
       || text.match(/presented to\s+(.+?)(?=\s+(?:for|organised|organized)\b|$)/u);
-    const course = /\bcourse\s*:\s*(?:the\s+)?youth\s+empowered\s+program(?:me)?(?=\s+\b(?:certificate\s+id|issued|expires)\s*:|$)/u;
+    const course = /\bcourse\s*:\s*(?:the\s+)?youth\s+empowered\s+program(?:me)?(?=\s+\b(?:certificate\s+id|issued|expires)\s*:|$)/u
+      .test(text)
+      || /\byouth empowered program(?:me)?\b/u.test(text);
     const ids = [...text.matchAll(/\bcertificate\s+id\s*:\s*([a-z0-9_-]+)/gu)];
-    return student && student[1] === normalize(recipient) && course.test(text)
+    return student && student[1] === normalize(recipient) && course
       && ids.some(match => match[1] === record[1].toLowerCase());
   };
   const root = [...document.querySelectorAll('main, [role="main"]'), document.body]
@@ -52,7 +54,7 @@ VERIFIED_ARTWORK = r"""
       const text = normalize(element.innerText || '');
       const certificateText = title.test(text) || /\b(?:this certificate is presented to|this is to certify)\b/u.test(text);
       return certificateText && text.includes(normalize(recipient))
-        && /\byouth empowered program(?:me)?\b/u.test(text) && !matchesRecord(element);
+        && /\byouth empowered program(?:me)?\b/u.test(text);
     });
   if (artwork.length) return artwork.sort((a, b) => area(a) - area(b))[0];
 

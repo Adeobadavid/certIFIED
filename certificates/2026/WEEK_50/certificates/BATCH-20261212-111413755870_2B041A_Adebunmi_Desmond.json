@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261212-111413755870-S002-2B041A",
+  "batch_id": "BATCH-20261212-111413755870",
+  "participant_name": "Adebunmi Desmond",
+  "participant_email": "adebunmi.desmond@zoho.com",
+  "date": "2026-12-12",
+  "time": "12:14:05",
+  "datetime": "2026-12-12T12:14:05",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261212-111413755870_2B041A_Adebunmi_Desmond.png",
+  "image_width": 1351,
+  "image_height": 1035,
+  "sha256": "f4d9a9919d16e10db68b3be5f1216cce9c834926019e53b6d7ea7952f5b5f187",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "[class*='certificate'][MAIN]"
+  }
+}

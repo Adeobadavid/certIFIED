@@ -1,7 +1,35 @@
 {
-  "updated_at": "2026-12-12T11:44:04",
-  "count": 31,
+  "updated_at": "2026-12-12T12:21:14",
+  "count": 33,
   "certificates": [
+    {
+      "id": 34,
+      "session_id": "BATCH-20261212-111413755870-S002-2B041A",
+      "participant_name": "Adebunmi Desmond",
+      "batch_id": "BATCH-20261212-111413755870",
+      "year": "2026",
+      "week": "WEEK_50",
+      "image_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261212-111413755870_2B041A_Adebunmi_Desmond_1.png",
+      "metadata_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261212-111413755870_2B041A_Adebunmi_Desmond_1.json",
+      "sha256": "7e09ee69d58fa3d25175708f4ba79f5c0460a7d27dc95c9b3996fc8724fb39e6",
+      "image_width": 928,
+      "image_height": 655,
+      "captured_at": "2026-12-12T12:21:14"
+    },
+    {
+      "id": 33,
+      "session_id": "BATCH-20261212-111413755870-S002-2B041A",
+      "participant_name": "Adebunmi Desmond",
+      "batch_id": "BATCH-20261212-111413755870",
+      "year": "2026",
+      "week": "WEEK_50",
+      "image_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261212-111413755870_2B041A_Adebunmi_Desmond.png",
+      "metadata_path": "C:\\Users\\USER\\Documents\\deepseek-harness\\default-workspace\\cerTIFIED\\certificates\\2026\\WEEK_50\\certificates\\BATCH-20261212-111413755870_2B041A_Adebunmi_Desmond.json",
+      "sha256": "f4d9a9919d16e10db68b3be5f1216cce9c834926019e53b6d7ea7952f5b5f187",
+      "image_width": 1351,
+      "image_height": 1035,
+      "captured_at": "2026-12-12T12:14:05"
+    },
     {
       "id": 32,
       "session_id": "BATCH-20261212-111413755870-S001-8037FE",

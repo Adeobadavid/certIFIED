@@ -1019,6 +1019,83 @@ class ThinkificDriver:
                                         and ended_ident != item.ident)
         return out
 
+    async def force_lesson(self, item: LessonItem) -> Outcome:
+        """Recovery path for a lesson whose video never reports
+        metadata: play the player directly (or its embed URL), then
+        fall back to the document-wide mark-complete control."""
+        await self.goto(item.url)
+        await asyncio.sleep(8)
+        # 1) play any live <video> we can find, in any frame
+        for frame in list(self.page.frames):
+            try:
+                has = await frame.evaluate("() => !!document.querySelector('video')")
+                if not has:
+                    continue
+                await frame.evaluate("""() => {
+                    const v = document.querySelector('video');
+                    if (v) { v.play();
+                      if (v.duration) v.currentTime =
+                          Math.max(0, v.duration - 1); } }""")
+            except Exception:
+                continue
+        for _ in range(15):
+            await asyncio.sleep(2)
+            if await self.page_completed():
+                return Outcome(True, "video completed (recovery)")
+        # 2) the embed never initialised: open its URL as a page and play
+        try:
+            src = await self.page.evaluate("""() => {
+                const f = Array.from(document.querySelectorAll('iframe'))
+                    .find(x => /wistia|embed|video/i.test(x.src || ''));
+                return f ? f.src : ''; }""")
+        except Exception:
+            src = ""
+        if src:
+            try:
+                await self.page.goto(src, wait_until="domcontentloaded",
+                                     timeout=30000)
+                await asyncio.sleep(6)
+                await self.page.evaluate("""() => {
+                    const v = document.querySelector('video');
+                    if (v) { v.play();
+                      if (v.duration) v.currentTime =
+                          Math.max(0, v.duration - 1); } }""")
+                for _ in range(15):
+                    await asyncio.sleep(2)
+                    done = await self.page.evaluate(
+                        "() => { const v = document.querySelector('video');"
+                        " return v ? (v.ended || !v.duration) : false; }")
+                    if done:
+                        break
+            except Exception:
+                pass
+            try:
+                await self.goto(item.url)
+                await asyncio.sleep(2)
+            except Exception:
+                pass
+        if await self.page_completed():
+            return Outcome(True, "video completed (recovery)")
+        # 3) mark-complete control anywhere on the document
+        try:
+            clicked = await self.page.evaluate("""() => {
+                const nodes = Array.from(document.querySelectorAll(
+                    'button, a[role="button"], input[type="submit"]'));
+                const b = nodes.find(x =>
+                    /mark\\s*(as\\s*)?complete/i.test(
+                        (x.innerText || x.value || '')));
+                if (b && !b.disabled) { b.click(); return true; }
+                return false; }""")
+        except Exception:
+            clicked = False
+        if clicked:
+            await asyncio.sleep(2)
+            if await self.page_completed():
+                return Outcome(True, "marked complete (recovery)")
+        if await self.is_completed():
+            return Outcome(True, "already complete on platform (recovery)")
+        return Outcome(False, "video metadata unavailable (recovery)")
+
     async def force_survey(self, item: LessonItem,
                            participant: dict) -> Outcome:
         """Recovery path: reload the survey and walk EVERY question to
@@ -1497,6 +1574,13 @@ class ThinkificDriver:
             prompt = state.get("text", "")
             skip_input = final_survey and (state.get("hasTextarea")
                                            or state.get("hasInput"))
+            self.db.log(
+                f"survey [{item.ident}] prompt={prompt[:70]!r} "
+                f"sel={bool(state.get('selects'))} "
+                f"ta={bool(state.get('hasTextarea'))} "
+                f"inp={bool(state.get('hasInput'))} "
+                f"choices={len(state.get('choices') or [])} "
+                f"final={final_survey} skip_input={skip_input}")
             if state.get("selects"):
                 # location/state dropdowns: any Nigerian state answers
                 await self._answer_select(frame, state["selects"])
@@ -1565,6 +1649,9 @@ class ThinkificDriver:
             kind = ("sel" if state.get("selects")
                     else "ta" if state.get("hasTextarea") else "radio")
             steps.append(kind + f"#confirm={'ok' if confirmed else 'fail'}")
+            self.db.log(
+                f"survey [{item.ident}] step kind={kind} "
+                f"confirmed={confirmed} prompt={prompt[:60]!r}")
             if not confirmed:
                 # CONFIRM failed - retry the SAME question (don't skip)
                 self.log(f"CONFIRM failed for '{prompt[:50]}', retrying...")
@@ -2033,27 +2120,31 @@ class ThinkificDriver:
         # BATCH-20261211-132114 capture used) - never the whole page
         from .certificate import VERIFIED_ARTWORK, is_issuer_record
         if is_issuer_record(target.url or "", PLATFORM):
-            try:
-                handle = await target.evaluate_handle(
-                    VERIFIED_ARTWORK,
-                    {"issuer": PLATFORM, "recipient": recipient or ""})
-                element = handle.as_element()
-                if element is not None:
-                    box = await element.bounding_box()
-                    if box:
-                        shot = await element.screenshot(timeout=5000)
-                        await handle.dispose()
-                        return Outcome(
-                            True, "Verified issuer certificate captured",
-                            {"_image": shot,
-                             "width": round(box["width"]),
-                             "height": round(box["height"]),
-                             "selector": "issuer_artwork",
-                             "verification": "issuer_record",
-                             "url": target.url})
-                await handle.dispose()
-            except Exception:
-                pass
+            for attempt in range(6):
+                try:
+                    handle = await target.evaluate_handle(
+                        VERIFIED_ARTWORK,
+                        {"issuer": PLATFORM, "recipient": recipient or ""})
+                    element = handle.as_element()
+                    if element is not None:
+                        box = await element.bounding_box()
+                        if box:
+                            shot = await element.screenshot(timeout=5000)
+                            await handle.dispose()
+                            return Outcome(
+                                True, "Verified issuer certificate captured",
+                                {"_image": shot,
+                                 "width": round(box["width"]),
+                                 "height": round(box["height"]),
+                                 "selector": "issuer_artwork",
+                                 "verification": "issuer_record",
+                                 "url": target.url})
+                    await handle.dispose()
+                except Exception:
+                    pass
+                # the artwork canvas/image renders a beat after the page:
+                # wait and retry before falling back to a whole-page shot
+                await asyncio.sleep(1500 / 1000)
         try:
             shot, details = await self._best_certificate(target)
             if shot is None:

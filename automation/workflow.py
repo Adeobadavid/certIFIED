@@ -342,6 +342,7 @@ class CourseWorkflow:
 
         gate_visits: dict = {}
         surv_visits: dict = {}
+        lesson_visits: dict = {}
         for _ in range(240):
             if stop_event is not None and stop_event.is_set():
                 break
@@ -485,6 +486,18 @@ class CourseWorkflow:
             except Exception as exc:
                 out = Outcome(False, f"{type(exc).__name__}: {exc}")
             ms = int((time.monotonic() - t0) * 1000)
+            # RECOVERY PATH: a lesson whose video never reports metadata
+            # gets a forced recovery (reload + play/seek + mark-complete)
+            if out is not None and not out.ok and item.kind == "lesson":
+                lesson_visits[ident] = lesson_visits.get(ident, 0) + 1
+                if lesson_visits[ident] >= 1:
+                    self.db.log(
+                        f"RECOVERY: forcing lesson {ident}",
+                        session_id=self.session.get("session_id"))
+                    rout = await driver.force_lesson(item)
+                    if rout.ok:
+                        out = rout
+                        ms = int((time.monotonic() - t0) * 1000)
             # RECOVERY PATH: a survey that stalls twice gets walked to
             # the end (answer or skip every question) so the gated
             # modules downstream open instead of the chain ping-ponging
