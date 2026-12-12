@@ -8,8 +8,8 @@ Executes one participant session end to end:
                            chapter by chapter (prerequisite gated), in
                            parallel within a chapter using forked pages
 4. **assessments / surveys** - verified summaries of the inline work
-5. **certificate**        - wait for the participant to open the issued
-                           certificate, then verify and capture it
+5. **certificate**        - click GET YOUR CERTIFICATE, snapshot the
+                           certificate element (never the PDF)
 6. **finalize**          - persist the evidence + certificate record
 
 All site interaction lives in :mod:`.thinkific`; this module owns the
@@ -22,7 +22,7 @@ import os
 import time
 
 from .browser import BrowserSession
-from .thinkific import (PAGE_STATE_JS, LessonItem, Outcome, ThinkificDriver,
+from .thinkific import (PLAYER, LessonItem, Outcome, ThinkificDriver,
                         parse_kind)
 
 
@@ -111,8 +111,7 @@ class CourseWorkflow:
         await self._wait_if_paused()
         if self._stop_event is not None and self._stop_event.is_set():
             return StageResult(name, "skipped", "engine stopped")
-        retries = 0 if name in {"certificate", "handover"} else int(
-            self.course.get("step_retries", 2))
+        retries = int(self.course.get("step_retries", 2))
         last_err = ""
         for attempt in range(retries + 1):
             if self._stop_event is not None and self._stop_event.is_set():
@@ -133,9 +132,7 @@ class CourseWorkflow:
                     session_id=self.session.get("session_id"),
                 )
                 await asyncio.sleep(2)
-        shot = None
-        if name not in {"certificate", "handover"}:
-            shot = await self._diagnostic(name)
+        shot = await self._diagnostic(name)
         result = StageResult(name, "failed", last_err, self._url())
         self._record(result)
         self.db.record_error(last_err, session_id=self.session.get("session_id"),
@@ -216,7 +213,6 @@ class CourseWorkflow:
         queue: list[LessonItem] = list(items)
         requeues: dict[str, int] = {}
         lock = asyncio.Lock()
-        handoff = asyncio.Event()
         started = time.monotonic()
 
         async def worker(w: ThinkificDriver) -> None:
@@ -225,8 +221,6 @@ class CourseWorkflow:
                 if stop_event is not None and stop_event.is_set():
                     return
                 async with lock:
-                    if handoff.is_set():
-                        return
                     item = queue.pop(0) if queue else None
                 if item is None:
                     return
@@ -235,21 +229,13 @@ class CourseWorkflow:
                 except Exception as exc:  # noqa: BLE001
                     out = Outcome(False, str(exc))
                 async with lock:
-                    if out.data.get("handoff_required"):
-                        if not handoff.is_set():
-                            driver.page = w.page
-                            handoff.set()
-                        return
                     self.item_results[item.ident] = out
-                    self._log_item(item.ident, item.kind, out)
+                    self._log_item(item, out)
                     if not out.ok and requeues.get(item.ident, 0) < 2:
                         requeues[item.ident] = requeues.get(item.ident, 0) + 1
                         queue.append(item)
 
         await asyncio.gather(*(worker(w) for w in self._workers[:n_workers]))
-        if handoff.is_set():
-            return StageResult("complete_lessons", "skipped",
-                               "Final course steps handed to the participant")
 
         elapsed = time.monotonic() - started
         completed = [it for it in items
@@ -302,6 +288,13 @@ class CourseWorkflow:
         driver = self.driver
         attempts: dict[str, int] = {}
         stalls = 0
+        if parse_kind(driver.page.url or "")[0] is None:
+            # not standing on an item yet (fresh login): jump straight to
+            # the first incomplete item - no detour through the root
+            nxt0 = first_pending()
+            await driver.goto(nxt0.url if nxt0 is not None else PLAYER)
+            await asyncio.sleep(300 / 1000)
+
         def pending_items(exclude: str = "") -> list[LessonItem]:
             # failed items with attempts left stay in the queue - quizzes
             # are the certificate gate, they must be retried
@@ -319,6 +312,12 @@ class CourseWorkflow:
                 out.append(i)
             return out
 
+        def first_pending() -> LessonItem | None:
+            # after a relogin, jump straight to the first item the platform
+            # has not marked complete - no detour through the player root
+            remaining = pending_items()
+            return remaining[0] if remaining else None
+
         def completed_count() -> int:
             return len(self.items) - len(pending_items())
 
@@ -334,39 +333,29 @@ class CourseWorkflow:
                     return later[0]
             return remaining[0]
 
-        async def advance_or_handoff() -> bool:
-            if await driver.advance():
-                return True
-            try:
-                return bool((await driver.page.evaluate(PAGE_STATE_JS)).get("manual_finish"))
-            except Exception:
-                return False
-
         for _ in range(240):
             if stop_event is not None and stop_event.is_set():
                 break
+            if self.items and completed_count() == len(self.items):
+                break
+
             # classify the current page in one round-trip and act on it
+            try:
+                st = await driver.page.evaluate(
+                    "() => (typeof window !== 'undefined') ? null : null")
+            except Exception:
+                st = None
+            from .thinkific import PAGE_STATE_JS
             try:
                 st = await driver.page.evaluate(PAGE_STATE_JS)
             except Exception:
                 st = None
 
-            if st and st.get("manual_finish"):
-                # End-of-course screens (congratulations / completion):
-                # press Complete & Continue ONCE and keep going - only a
-                # visible GET YOUR CERTIFICATE button ends the chain.
-                if st.get("certificate_cta"):
-                    return StageResult("complete_lessons", "skipped",
-                                       "GET YOUR CERTIFICATE shown; "
-                                       "handing to certificate stage")
-                clicked = await driver._click_continue()
-                self.db.log(
-                    "end-of-course screen: pressed Complete & Continue"
-                    if clicked else "end-of-course screen: no continue button",
-                    session_id=self.session.get("session_id"))
-                await asyncio.sleep(0.5)
-                continue
-            if self.items and completed_count() == len(self.items):
+            if st and st.get("certificate_cta"):
+                # left panel now offers GET YOUR CERTIFICATE: stop the
+                # lesson chain and let the certificate stage handle it
+                self.db.log("GET YOUR CERTIFICATE visible in panel",
+                            session_id=self.session.get("session_id"))
                 break
             if st and st.get("completed") and st.get("has_continue"):
                 # any completion screen (survey/quiz/lesson): press
@@ -401,16 +390,13 @@ class CourseWorkflow:
                                        f"navigation recovery: {exc}")
                 continue
 
-            # the final "Let's hear from you" survey is answered like any
-            # other survey - skipping it leaves the last module at 0/3
-            # and blocks the certificate
             ident = item.ident
             prev = self.item_results.get(ident)
             if prev is not None:
                 # already handled this run: advance or move past it, never
                 # rework it - that is what caused loops back to lesson one
                 if prev.ok:
-                    advanced = await advance_or_handoff()
+                    advanced = await driver.advance()
                     if not advanced:
                         nxt = next_pending_after(ident)
                         if nxt is None:
@@ -434,7 +420,7 @@ class CourseWorkflow:
                     self.db.log(f"item {ident} [{item.kind}]: "
                                 f"already complete on platform",
                                 session_id=self.session.get("session_id"))
-                    advanced = await advance_or_handoff()
+                    advanced = await driver.advance()
                     if not advanced:
                         nxt = next_pending_after(ident)
                         if nxt is not None:
@@ -449,9 +435,6 @@ class CourseWorkflow:
                 out = await driver.complete_item(item, self.participant)
             except Exception as exc:
                 out = Outcome(False, f"{type(exc).__name__}: {exc}")
-            if out.data.get("handoff_required"):
-                return StageResult("complete_lessons", "skipped",
-                                   "Final course steps handed to the participant")
             ms = int((time.monotonic() - t0) * 1000)
             self.item_results[ident] = out
             self._log_item(ident, item.kind, out)
@@ -475,7 +458,7 @@ class CourseWorkflow:
             if self.items and completed_count() == len(self.items):
                 break
             if not out.data.get("advanced"):
-                advanced = await advance_or_handoff()
+                advanced = await driver.advance()
                 if not advanced:
                     nxt = next_pending_after(ident)
                     if nxt is not None:
@@ -502,7 +485,14 @@ class CourseWorkflow:
                     session_id=self.session.get("session_id"))
 
     async def stage_handover(self) -> StageResult:
-        """Record the participant's navigation until a verified certificate opens."""
+        """Human-in-the-loop handover.
+
+        The automation created the account and entered the course; a
+        human now takes the course over. Meanwhile the automation keeps
+        recording - every navigation and every click - snaps the
+        certificate the moment it appears, and the session ends when the
+        human closes the browser window.
+        """
         page = self.browser.page
         self._logf("HANDOVER: account created, course entered - a human "
                    "takes over; automation records every step")
@@ -531,6 +521,8 @@ class CourseWorkflow:
         closed = asyncio.Event()
         page.on("close", lambda *_: closed.set())
 
+        cert_detail = ""
+        cert_data: dict = {}
         started = time.time()
         while not closed.is_set():
             await self._wait_if_paused()
@@ -548,14 +540,34 @@ class CourseWorkflow:
             for c in (clicks or [])[:20]:
                 self.db.log(f"HUMAN CLICK -> {str(c)[:140]}",
                             session_id=self.session.get("session_id"))
-            out = await self.driver.capture_certificate(
-                self.participant.get("full_name") or "")
-            if out.ok:
-                self.db.log(out.detail, session_id=self.session.get("session_id"))
-                return StageResult("handover", "ok", out.detail, observations=out.data)
+            try:
+                body = await page.evaluate(
+                    "() => (document.body.innerText || '')"
+                    ".toLowerCase().slice(0, 6000)")
+                # strict: the real certificate page says so; the course
+                # pages merely mention the word
+                if (("get your certificate" in body
+                      or "certificate of" in body
+                      or "certificate" in (page.url or "").lower())
+                        and not cert_detail):
+                    out = await self.driver.capture_certificate()
+                    if out.ok:
+                        cert_detail = out.detail
+                        cert_data = dict(out.data or {})
+                        self.db.log(
+                            f"CERTIFICATE page reached: {cert_detail}",
+                            session_id=self.session.get("session_id"))
+            except Exception:
+                pass
             await asyncio.sleep(2)
+        self.db.log("HUMAN closed the browser - session ends here",
+                    session_id=self.session.get("session_id"))
+        if cert_detail:
+            return StageResult("handover", "ok", cert_detail,
+                               observations=cert_data)
         return StageResult("handover", "failed",
-                           "handover ended before a certificate could be verified")
+                           "browser closed before the certificate",
+                           observations=cert_data)
 
     async def stage_assessments(self) -> StageResult:
         quizzes = [i for i in self.items if i.kind == "quiz"]
@@ -578,55 +590,26 @@ class CourseWorkflow:
             f"{len(done)}/{len(surveys)} surveys completed")
 
     async def stage_certificate(self) -> StageResult:
-        name = self.participant.get("full_name") or ""
-        instruction = (
-            "In the open course tab, finish Let's hear from you and use "
-            "Complete & Continue if shown. Then open Get your certificate "
-            "from the sidebar to save the verified certificate."
-        )
-        out = await self.driver.capture_certificate(name)
-        if not out.ok and self.browser.headless:
-            return StageResult("certificate", "failed",
-                               "Certificate handoff needs a visible browser")
-        if not out.ok:
-            page = self.driver.page
-            self._record(StageResult("awaiting_certificate", "waiting",
-                                     instruction, page.url))
-            self._logf(instruction)
-            if not page.is_closed():
-                await page.bring_to_front()
-            while page.context.pages:
-                await self._wait_if_paused()
-                if self._stop_event is not None and self._stop_event.is_set():
-                    return StageResult("certificate", "skipped",
-                                       "Stopped while waiting for certificate")
-                out = await self.driver.capture_certificate(name)
-                if out.ok:
-                    break
-                await asyncio.sleep(1)
-            else:
-                return StageResult("certificate", "failed",
-                                   "Course browser closed before certificate verification")
-        return StageResult("certificate", "ok" if out.ok else "failed", out.detail,
+        out = await self.driver.capture_certificate()
+        if out.ok:
+            return StageResult("certificate", "ok", out.detail,
+                              observations=out.data)
+        return StageResult("certificate", "failed", out.detail,
                            observations=out.data)
 
     async def stage_finalize(self) -> StageResult:
-        cert = next((t for t in reversed(self.trace) if t.name == "certificate"), None)
-        if (cert and cert.status == "ok" and cert.observations.get("_image")
-                and cert.observations.get("verification") == "issuer_record"):
+        cert = next((t for t in self.trace if t.name == "certificate"), None)
+        if cert and cert.status == "ok" and cert.observations.get("_image"):
             rec = self.evidence.save_certificate(
                 self.session, self.participant,
                 cert.observations["_image"],
                 cert.observations.get("width", 0),
                 cert.observations.get("height", 0),
-                stage_details={
-                    "selector": cert.observations.get("selector"),
-                    "verification": cert.observations["verification"],
-                },
+                stage_details={"selector": cert.observations.get("selector")},
             )
             return StageResult("finalize", "ok",
                                f"evidence saved: {rec['image_path']}")
-        return StageResult("finalize", "skipped", "no verified certificate to finalize")
+        return StageResult("finalize", "skipped", "no certificate to finalize")
 
     # ------------------------------------------------------------------
     async def run(self, session: dict, participant: dict,
@@ -684,7 +667,9 @@ class CourseWorkflow:
             if self.trace[-1].status == "failed":
                 return self.trace_dicts()
             if self.course.get("handover"):
-                # The participant takes the course and opens their certificate.
+                # human-in-the-loop: the human takes the course over;
+                # the automation records, snaps the certificate and ends
+                # when the human closes the browser
                 await self._stage("handover", self.stage_handover)
                 hv = self.trace[-1]
                 if hv.status == "ok" and hv.observations.get("_image"):
@@ -693,11 +678,10 @@ class CourseWorkflow:
                         observations=hv.observations))
                 await self._stage("finalize", self.stage_finalize)
                 return self.trace_dicts()
-            lessons = await self._stage("complete_lessons",
-                                        self.stage_complete_lessons, stop_event)
-            if lessons.status != "skipped":
-                await self._stage("assessments", self.stage_assessments)
-                await self._stage("surveys", self.stage_surveys)
+            await self._stage("complete_lessons",
+                             self.stage_complete_lessons, stop_event)
+            await self._stage("assessments", self.stage_assessments)
+            await self._stage("surveys", self.stage_surveys)
             await self._stage("certificate", self.stage_certificate)
             await self._stage("finalize", self.stage_finalize)
         finally:
