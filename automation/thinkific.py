@@ -290,11 +290,15 @@ MARK_COMPLETE_JS = """
 # The "GET YOUR CERTIFICATE" control lives in the player left panel.
 CERT_CTA_JS = """
 () => {
-  const nodes = Array.from(document.querySelectorAll('a, button, [role="button"]'));
+  // the CTA lives in the LEFT PANEL at the top, above the course modules;
+  // match by text OR by a certificate href on any element
+  const nodes = Array.from(document.querySelectorAll(
+    'a, button, [role="button"], div, span, li, p'));
   for (const n of nodes) {
     const t = ((n.innerText || n.textContent || '') + '').trim();
-    if (/get\\s*your\\s*certificate/i.test(t)) {
-      return {text: t, tag: n.tagName, href: n.getAttribute('href') || ''};
+    const href = (n.getAttribute('href') || '');
+    if (/get\\s*your\\s*certificate/i.test(t) || /certificate/i.test(href)) {
+      return {text: t, tag: n.tagName, href};
     }
   }
   return null;
@@ -1643,15 +1647,19 @@ class ThinkificDriver:
     # ------------------------------------------------------------------
     # certificate
     # ------------------------------------------------------------------
-    async def capture_certificate(self) -> Outcome:
-        """Click GET YOUR CERTIFICATE and snapshot the rendered certificate."""
+    async def capture_certificate(self, recipient: str = "") -> Outcome:
+        """Click GET YOUR CERTIFICATE and snapshot the rendered certificate.
+
+        The CTA sits in the LEFT PANEL at the top of the player, above the
+        course modules; it is not always an <a>/<button>, so the search
+        widens to any element whose text or href says certificate.
+        """
         if "/courses/take/" not in (self.page.url or ""):
             await self.goto(PLAYER)
             await self.wait_content(timeout=25000)
         cta = await self.page.evaluate(CERT_CTA_JS)
         if not cta and not self._completion_tried:
-            # the button lives on the course completion page - visit it
-            # once, never again in the same session
+            # the button also lives on the course completion page
             self._completion_tried = True
             await self.goto(COMPLETION)
             await asyncio.sleep(1500/1000)
@@ -1661,14 +1669,18 @@ class ThinkificDriver:
             return Outcome(False, "GET YOUR CERTIFICATE not found",
                            {"body_head": body[:300]})
         before = len(self.page.context.pages)
-        # DOM-level click: no actionability wait
+        # DOM-level click: no actionability wait; match ANY element whose
+        # text is the CTA (the left-panel entry is not always a link)
         try:
             clicked = await self.page.evaluate("""() => {
                 const els = Array.from(document.querySelectorAll(
-                    'a, button, [role="button"]'));
+                    'a, button, [role="button"], div, span, li, p'));
                 const b = els.find(x => /get\\s*your\\s*certificate/i.test(
                     (x.innerText || x.textContent || '')));
                 if (b) { b.click(); return true; }
+                const c = els.find(x => /certificate/i.test(
+                    x.getAttribute('href') || ''));
+                if (c) { c.click(); return true; }
                 return false;
             }""")
             if not clicked:
