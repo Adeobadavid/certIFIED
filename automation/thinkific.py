@@ -1021,28 +1021,49 @@ class ThinkificDriver:
 
     async def force_lesson(self, item: LessonItem) -> Outcome:
         """Recovery path for a lesson whose video never reports
-        metadata: play the player directly (or its embed URL), then
-        fall back to the document-wide mark-complete control."""
+        metadata: wait patiently for the player (any frame), play and
+        seek it to the end, then fall back to the embed URL and the
+        document-wide mark-complete control."""
         await self.goto(item.url)
-        await asyncio.sleep(8)
-        # 1) play any live <video> we can find, in any frame
-        for frame in list(self.page.frames):
-            try:
-                has = await frame.evaluate("() => !!document.querySelector('video')")
-                if not has:
+        await asyncio.sleep(3)
+        # wait up to 24s for a video with a real duration to appear
+        frame = None
+        for _ in range(12):
+            for f in list(self.page.frames):
+                try:
+                    ready = await f.evaluate(
+                        "() => { const v = document.querySelector('video');"
+                        " return !!(v && v.duration > 0); }")
+                except Exception:
                     continue
-                await frame.evaluate("""() => {
-                    const v = document.querySelector('video');
-                    if (v) { v.play();
-                      if (v.duration) v.currentTime =
-                          Math.max(0, v.duration - 1); } }""")
-            except Exception:
-                continue
-        for _ in range(15):
+                if ready:
+                    frame = f
+                    break
+            if frame is not None:
+                break
             await asyncio.sleep(2)
-            if await self.page_completed():
-                return Outcome(True, "video completed (recovery)")
-        # 2) the embed never initialised: open its URL as a page and play
+        if frame is not None:
+            try:
+                await frame.evaluate(VIDEO_SEEK_JS, 1)
+            except Exception:
+                pass
+            for _ in range(20):
+                await asyncio.sleep(2)
+                if await self.page_completed():
+                    return Outcome(True, "video completed (recovery)")
+                try:
+                    ended = await frame.evaluate(
+                        "() => { const v = document.querySelector('video');"
+                        " return v ? v.ended : false; }")
+                except Exception:
+                    ended = False
+                if ended:
+                    await asyncio.sleep(2)
+                    if await self.page_completed():
+                        return Outcome(True, "video completed (recovery)")
+                    break
+        # the embed never initialised on the lesson page: open it
+        # directly and play it through
         try:
             src = await self.page.evaluate("""() => {
                 const f = Array.from(document.querySelectorAll('iframe'))
@@ -1054,13 +1075,19 @@ class ThinkificDriver:
             try:
                 await self.page.goto(src, wait_until="domcontentloaded",
                                      timeout=30000)
-                await asyncio.sleep(6)
+                for _ in range(12):
+                    ready = await self.page.evaluate(
+                        "() => { const v = document.querySelector('video');"
+                        " return !!(v && v.duration > 0); }")
+                    if ready:
+                        break
+                    await asyncio.sleep(2)
                 await self.page.evaluate("""() => {
                     const v = document.querySelector('video');
                     if (v) { v.play();
                       if (v.duration) v.currentTime =
                           Math.max(0, v.duration - 1); } }""")
-                for _ in range(15):
+                for _ in range(20):
                     await asyncio.sleep(2)
                     done = await self.page.evaluate(
                         "() => { const v = document.querySelector('video');"
@@ -1076,7 +1103,7 @@ class ThinkificDriver:
                 pass
         if await self.page_completed():
             return Outcome(True, "video completed (recovery)")
-        # 3) mark-complete control anywhere on the document
+        # mark-complete control anywhere on the document
         try:
             clicked = await self.page.evaluate("""() => {
                 const nodes = Array.from(document.querySelectorAll(
@@ -1210,7 +1237,7 @@ class ThinkificDriver:
         state: dict = {}
         frame = self.page.main_frame
         for attempt in range(2):
-            deadline = time.time() + (5 if attempt == 0 else 4)
+            deadline = time.time() + (20 if attempt == 0 else 15)
             while time.time() < deadline:
                 # Refresh the frame on every poll: Ember replaces it when
                 # moving between lessons.
@@ -1237,7 +1264,7 @@ class ThinkificDriver:
                                f"seek failed: {seeked.get('why', 'unknown')}")
         except Exception as exc:
             return Outcome(False, f"seek failed: {exc}")
-        if await self._await_completion(6000):
+        if await self._await_completion(15000):
             return Outcome(True, "video completed",
                            {"duration": state.get("duration")})
         try:
@@ -1249,7 +1276,7 @@ class ThinkificDriver:
             }""")
         except Exception:
             pass
-        if await self._await_completion(4000):
+        if await self._await_completion(8000):
             return Outcome(True, "video completed (ended event)",
                            {"duration": state.get("duration")})
         return Outcome(False, "video did not report completion",
@@ -1661,20 +1688,15 @@ class ThinkificDriver:
             await asyncio.sleep(200/1000)
             if await self.page_completed():
                 return Outcome(True, f"survey answered ({answered} questions)")
-            state = await frame.evaluate(SURVEY_STATE_JS)
+            # re-acquire the LIVE widget: after an Ember re-render the
+            # old frame stays detached and keeps serving the stale page
+            frame, state = await self._survey_target()
             if not state or (not state.get("choices")
                              and not state.get("hasTextarea")
                              and not state.get("selects")
                              and not state.get("hasInput")):
-                # stale frame after an Ember re-render: re-acquire the
-                # live widget before giving up on this survey
-                frame, state = await self._survey_target()
-                if not state or (not state.get("choices")
-                                 and not state.get("hasTextarea")
-                                 and not state.get("selects")
-                                 and not state.get("hasInput")):
-                    break
-                continue
+                break
+            next_prompt = state.get("text", "")
             next_prompt = state.get("text", "")
             repeats = repeats + 1 if next_prompt == last_prompt else 0
             last_prompt = next_prompt

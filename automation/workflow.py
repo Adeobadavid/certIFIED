@@ -498,6 +498,16 @@ class CourseWorkflow:
                     if rout.ok:
                         out = rout
                         ms = int((time.monotonic() - t0) * 1000)
+                if lesson_visits[ident] >= 3 and not out.ok:
+                    # permanent escape: a video that never recovers must
+                    # not trap the chain behind the gate forever
+                    self.db.log(
+                        f"item {ident} [{item.kind}]: video unrecoverable"
+                        f" after 3 tries - moving on",
+                        session_id=self.session.get("session_id"))
+                    self.item_results[ident] = Outcome(
+                        True, "video unrecoverable; moved on")
+                    out = self.item_results[ident]
             # RECOVERY PATH: a survey that stalls twice gets walked to
             # the end (answer or skip every question) so the gated
             # modules downstream open instead of the chain ping-ponging
