@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261212-093018920920-S002-F8A61B",
+  "batch_id": "BATCH-20261212-093018920920",
+  "participant_name": "Kabir Odhiambo",
+  "participant_email": "kabir.odhiambo@yahoo.com",
+  "date": "2026-12-12",
+  "time": "09:33:57",
+  "datetime": "2026-12-12T09:33:57",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261212-093018920920_F8A61B_Kabir_Odhiambo.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "d79e6f1ae711472a1bde0eda6319b41c20b6731579419fc84d719666e6b85150",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

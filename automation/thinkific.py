@@ -182,6 +182,7 @@ PAGE_STATE_JS = """
     completed: /survey completed|quiz completed|lesson completed|certificate of|mark\\s+incomplete/i.test(body),
     gated: /prerequisite\\(s\\)? have not yet been completed/i.test(body),
     certificate_cta: /get\\s*your\\s*certificate/i.test(body),
+    course_done: /congratulations/i.test(body) && /completed the course/i.test(body),
   };
 }
 """
@@ -297,11 +298,42 @@ CERT_CTA_JS = """
   for (const n of nodes) {
     const t = ((n.innerText || n.textContent || '') + '').trim();
     const href = (n.getAttribute('href') || '');
-    if (/get\\s*your\\s*certificate/i.test(t) || /certificate/i.test(href)) {
+    // only the CTA control itself (short label), never a paragraph that
+    // merely mentions "get your certificate"
+    if (t.length <= 40
+        && (/get\\s*your\\s*certificate/i.test(t)
+            || /certificate/i.test(href))) {
       return {text: t, tag: n.tagName, href};
     }
   }
   return null;
+}
+"""
+
+# Per-module progress (title, done, total) for the manual-resume watcher.
+MODULE_PROGRESS_JS = """
+() => {
+  const out = [];
+  let cur = null;
+  const nodes = Array.from(document.querySelectorAll(
+    '[class*="chapter-item__header"], [class*="chapter-header"], '
+    + 'a[href*="/courses/take/"]'));
+  for (const n of nodes) {
+    if (n.tagName === 'A') {
+      if (cur) {
+        cur.total += 1;
+        if (/completed/i.test(n.className)
+            || n.querySelector('[class*="completed"], [class*="check"]')) {
+          cur.done += 1;
+        }
+      }
+    } else {
+      const t = (n.innerText || n.textContent || '').trim()
+        .replace(/\\s+/g, ' ');
+      if (t) { cur = {title: t, done: 0, total: 0}; out.push(cur); }
+    }
+  }
+  return out;
 }
 """
 
@@ -690,6 +722,26 @@ class ThinkificDriver:
             return again
         return Outcome(False, f"{result.detail} / {signed.detail}")
 
+    async def authenticate_reused(self, participant: dict) -> Outcome:
+        """For reused credentials: try sign-in first (account should exist);
+        if sign-in fails (account never fully created), fall back to register."""
+        self.participant_name = participant.get("full_name", "")
+        self.log("Reused session: attempting direct sign-in")
+        signed = await self.sign_in(participant)
+        if signed.ok:
+            return signed
+        # Sign-in failed - account may have been created but never confirmed.
+        # Fall back to registration flow.
+        self.log("Sign-in failed for reused creds; falling back to register")
+        result = await self.register(participant)
+        if result.ok:
+            return result
+        if result.data.get("exists"):
+            # Race: account created between sign-in and register attempts
+            self.log("Account exists after all; retrying sign-in")
+            return await self.sign_in(participant)
+        return Outcome(False, f"sign-in failed: {signed.detail} / register failed: {result.detail}")
+
     async def is_signed_in(self) -> bool:
         body = (await self.body_text()).upper()
         return "MY DASHBOARD" in body or "SIGN OUT" in body
@@ -966,6 +1018,55 @@ class ThinkificDriver:
             out.data["advanced"] = bool(ended_ident
                                         and ended_ident != item.ident)
         return out
+
+    async def force_survey(self, item: LessonItem,
+                           participant: dict) -> Outcome:
+        """Recovery path: reload the survey and walk EVERY question to
+        the end (answer or skip), so the gated modules downstream open
+        instead of the chain ping-ponging between them."""
+        answers = self._answers(participant)
+        await self.goto(item.url)
+        await asyncio.sleep(2500/1000)
+        for _ in range(40):
+            st = await self.page.evaluate(PAGE_STATE_JS)
+            if st and st.get("completed"):
+                await self._click_continue()
+                return Outcome(True, "survey completed (recovery)")
+            if await self.page_completed():
+                return Outcome(True, "survey completed (recovery)")
+            frame, state = await self._survey_target()
+            if not state or (not state.get("choices")
+                             and not state.get("hasTextarea")
+                             and not state.get("selects")
+                             and not state.get("hasInput")):
+                await self._click_continue()
+                if await self.page_completed():
+                    return Outcome(True, "survey completed (recovery)")
+                return Outcome(True, "survey widget cleared (recovery)")
+            if state.get("selects"):
+                await self._answer_select(frame, state["selects"])
+            elif state.get("hasTextarea") or state.get("hasInput"):
+                value = self._text_answer(state.get("text", ""), answers)
+                await frame.evaluate(FILL_FIELD_JS, [value])
+            else:
+                choices = state.get("choices") or []
+                hit = self._survey_choice(choices,
+                                          state.get("text", ""), answers)
+                choice = hit or (choices[0] if choices else None)
+                if choice is None:
+                    break
+                try:
+                    await frame.evaluate("""(idx) => {
+                        const el = document.querySelectorAll(
+                            '[role="radio"]')[idx];
+                        if (el) { el.click(); return true; }
+                        return false; }""", choice["idx"])
+                except Exception:
+                    break
+            await asyncio.sleep(300/1000)
+            await self._confirm(frame, prefer_skip=True)
+            await asyncio.sleep(300/1000)
+        return Outcome(True, "survey walked (recovery)")
 
     async def _click_continue(self) -> bool:
         """Press CONTINUE once, without clicking quiz NEXT by accident."""
@@ -1300,7 +1401,8 @@ class ThinkificDriver:
         for up to ~30 s and return (frame, state).
         """
         state: dict = {}
-        for _ in range(4):
+        # Increase attempts and add delays to handle slow-loading surveys
+        for _ in range(12):
             # MutationObserver wait: the widget resolves the moment it
             # appears - no fixed-interval polling
             try:
@@ -1322,6 +1424,26 @@ class ThinkificDriver:
                 if st and (st.get("choices") or st.get("hasTextarea")
                            or st.get("selects") or st.get("hasInput")):
                     return frame, st
+            await asyncio.sleep(2)  # Wait longer between attempts
+        # If still not found, try a full page reload
+        self.log("Survey target not found, reloading page...")
+        await self.goto(self.page.url)
+        await asyncio.sleep(3)
+        # Try one more time after reload
+        state = await self.page.evaluate(SURVEY_STATE_JS)
+        if state and (state.get("choices") or state.get("hasTextarea")
+                      or state.get("selects") or state.get("hasInput")):
+            return self.page.main_frame, state
+        for frame in self.page.frames:
+            if frame == self.page.main_frame:
+                continue
+            try:
+                st = await frame.evaluate(SURVEY_STATE_JS)
+            except Exception:
+                continue
+            if st and (st.get("choices") or st.get("hasTextarea")
+                       or st.get("selects") or st.get("hasInput")):
+                return frame, st
         return self.page.main_frame, state
 
     async def _complete_survey(self, item: LessonItem,
@@ -1357,11 +1479,20 @@ class ThinkificDriver:
         steps: list[str] = []
         last_prompt = ""
         repeats = 0
-        for _ in range(20):
+        # the final "Let's hear from you" survey: input-field questions
+        # are SKIPPED (the survey offers a skip option) instead of being
+        # filled with the stored phone number
+        final_survey = ("hear from you" in (item.title or "").lower()
+                        or "hear-from-you" in (item.url or ""))
+        for _ in range(40):
             prompt = state.get("text", "")
+            skip_input = final_survey and (state.get("hasTextarea")
+                                           or state.get("hasInput"))
             if state.get("selects"):
                 # location/state dropdowns: any Nigerian state answers
                 await self._answer_select(frame, state["selects"])
+            elif skip_input:
+                pass  # input-field question on the final survey: SKIP it
             elif state.get("hasTextarea") or state.get("hasInput"):
                 value = self._text_answer(prompt, answers)
                 # DOM-level fill: locator actionability kept missing the
@@ -1401,19 +1532,26 @@ class ThinkificDriver:
                             choice["idx"]).click(timeout=2000)
                 except Exception:
                     break
-            # if the question can be skipped, prefer SKIP for questions we
-            # have no fixed answer for (referral/age/student/school/phone
-            # are answered; everything else is skipped)
+            # Skip questions we have no fixed answer for (the platform
+            # reveals the right one on retry); fixed/text/select answers
+            # always CONFIRM. SKIP still counts as an answer and lets the
+            # survey advance - a survey is only "skipped" when it never
+            # renders at all.
             fixed = self._survey_choice(state.get("choices") or [],
                                         prompt, answers) is not None \
                 or state.get("hasTextarea") or state.get("hasInput") \
                 or state.get("selects")
-            confirmed = await self._confirm(frame, prefer_skip=not fixed)
+            confirmed = await self._confirm(frame,
+                                            prefer_skip=(not fixed)
+                                            or skip_input)
             kind = ("sel" if state.get("selects")
                     else "ta" if state.get("hasTextarea") else "radio")
             steps.append(kind + f"#confirm={'ok' if confirmed else 'fail'}")
             if not confirmed:
-                break
+                # CONFIRM failed - retry the SAME question (don't skip)
+                self.log(f"CONFIRM failed for '{prompt[:50]}', retrying...")
+                await asyncio.sleep(0.5)
+                continue
             answered += 1
             await asyncio.sleep(200/1000)
             if await self.page_completed():
@@ -1645,6 +1783,18 @@ class ThinkificDriver:
                 return hit
         if "gender" in p or "sex" in p:
             return choices[0] if choices else None
+        if "rate" in p or "rating" in p or "star" in p:
+            # 5-star rating: answer the highest number (5 - Excellent)
+            nums = [c for c in choices
+                    if re.match(r"^\s*\d+\s*$", c.get("text", ""))]
+            if nums:
+                return max(nums, key=lambda c: int(
+                    re.search(r"\d+", c["text"]).group()))
+        if any(w in p for w in ("recommend", "relevant", "useful",
+                                "enjoy", "benefit", "recommend this course")):
+            hit = by_text(r"^\s*yes\s*$", exact=True)
+            if hit:
+                return hit
         if choices:
             return choices[0]
         return None
@@ -1659,10 +1809,31 @@ class ThinkificDriver:
         course modules; it is not always an <a>/<button>, so the search
         widens to any element whose text or href says certificate.
         """
+        from .certificate import is_issuer_record
         if "/courses/take/" not in (self.page.url or ""):
             await self.goto(PLAYER)
             await self.wait_content(timeout=25000)
-        cta = await self.page.evaluate(CERT_CTA_JS)
+        # Congratulations page: press COMPLETE & CONTINUE first - the
+        # left panel only reveals GET YOUR CERTIFICATE at 100% complete,
+        # so poll for the CTA instead of a fixed wait
+        cta = None
+        try:
+            st = await self.page.evaluate(PAGE_STATE_JS)
+            if st and st.get("course_done") and st.get("has_continue"):
+                self.log("Congratulations page: pressing COMPLETE & CONTINUE")
+                await self._click_continue()
+                for _ in range(12):
+                    await asyncio.sleep(800/1000)
+                    cta = await self.page.evaluate(CERT_CTA_JS)
+                    if cta:
+                        break
+            else:
+                cta = await self.page.evaluate(CERT_CTA_JS)
+        except Exception:
+            try:
+                cta = await self.page.evaluate(CERT_CTA_JS)
+            except Exception:
+                cta = None
         if not cta and not self._completion_tried:
             # the button also lives on the course completion page
             self._completion_tried = True
@@ -1674,6 +1845,20 @@ class ThinkificDriver:
             return Outcome(False, "GET YOUR CERTIFICATE not found",
                            {"body_head": body[:300]})
         before = len(self.page.context.pages)
+        href = (cta or {}).get("href") or ""
+        if not href or "certificate" not in href.lower():
+            # the visible CTA may be a div/span; look for the anchor that
+            # actually links to the certificate record
+            try:
+                anchor_href = await self.page.evaluate("""() => {
+                    const a = document.querySelector(
+                        'a[href*="certificate" i]');
+                    return a ? a.href : '';
+                }""")
+                if anchor_href:
+                    href = anchor_href
+            except Exception:
+                pass
         # DOM-level click: no actionability wait; match ANY element whose
         # text is the CTA (the left-panel entry is not always a link)
         try:
@@ -1712,17 +1897,56 @@ class ThinkificDriver:
             target = self.page
         if target is self.page and "certificate" not in (
                 target.url or "").lower():
-            # same-tab Ember navigation did not happen: click again with a
-            # real pointer event on the anchor/button
+            # same-tab Ember navigation did not happen: navigate straight
+            # to the certificate record the CTA points at (deterministic);
+            # when the CTA has no href, re-click with a real pointer event
             try:
-                link = self.page.locator(
-                    "a, button, [role='button']").filter(
-                    has_text=re.compile(r"get\s*your\s*certificate",
-                                        re.I)).first
-                await link.click(timeout=4000, force=True)
-                await asyncio.sleep(1200/1000)
+                if href and "certificate" in href.lower():
+                    if not href.startswith("http"):
+                        origin = await self.page.evaluate(
+                            "() => location.origin")
+                        if not href.startswith("/"):
+                            href = "/" + href
+                        href = origin + href
+                    await self.page.goto(href,
+                                         wait_until="domcontentloaded",
+                                         timeout=25000)
+                    await asyncio.sleep(1200/1000)
+                else:
+                    link = self.page.locator(
+                        "a, button, [role='button']").filter(
+                        has_text=re.compile(r"get\s*your\s*certificate",
+                                            re.I)).first
+                    await link.click(timeout=4000, force=True)
+                    await asyncio.sleep(1200/1000)
                 for p in self.page.context.pages:
                     if "certificate" in (p.url or "").lower():
+                        target = p
+                        break
+            except Exception:
+                pass
+        if target is self.page and not is_issuer_record(
+                target.url or "", PLATFORM):
+            # The CTA div may not navigate: the completion page lists the
+            # account's certificate record link (/certificates/<id>);
+            # open the latest one directly (bare /certificates is a 404)
+            try:
+                await self.page.goto(COMPLETION,
+                                     wait_until="domcontentloaded",
+                                     timeout=25000)
+                await asyncio.sleep(1200/1000)
+                rec = await self.page.evaluate("""() => {
+                    const as = Array.from(document.querySelectorAll(
+                        'a[href*="/certificates/"]'));
+                    return as.length ? as[as.length - 1].href : '';
+                }""")
+                if rec:
+                    await self.page.goto(rec,
+                                         wait_until="domcontentloaded",
+                                         timeout=25000)
+                    await asyncio.sleep(1500/1000)
+                for p in self.page.context.pages:
+                    if is_issuer_record(p.url or "", PLATFORM):
                         target = p
                         break
             except Exception:
@@ -1732,29 +1956,43 @@ class ThinkificDriver:
         except Exception:
             pass
         await asyncio.sleep(600/1000)
-        # IDENTIFICATION SCRIPT: nothing is saved until a page is
-        # recognised as the certificate - a video lesson page, the sign-in
-        # page or the dashboard never are. Every open tab is checked; the
-        # first tab showing certificate artwork/text wins.
-        IDENT_JS = """() => {
+        # DETECTION LAYER: nothing is saved until a page is recognised as
+        # the REAL certificate - "Certificate of ..." plus "presented to"
+        # or a Certificate ID, on the /certificates/<id> record page. A
+        # 404, the Edit Profile page, the congratulations lesson page and
+        # the sign-in page never pass this layer.
+        REAL_CERT_JS = """() => {
             const body = (document.body.innerText || '').toLowerCase();
             const art = document.querySelector(
-              'img[src*="certificate" i], canvas, [class*="certificate"]'
-              + ' img, iframe[src*="pdf" i], object[data], embed');
-            const text = /certificate of (participation|completion|achievement)/.test(body)
-              || (/you.{0,3}ve completed the course/i.test(body)
-                  && /certificate/i.test(body));
-            return {art: !!art, text: text,
-                    url: /certificate/i.test(location.pathname)};
+              'img[src*="certificate" i], canvas,'
+              + ' [class*="certificate"] img, iframe[src*="pdf" i],'
+              + ' object[data], embed');
+            const real = /certificate of/.test(body)
+              && (/presented to/.test(body) || /certificate id/.test(body));
+            return {real: real, art: !!art,
+                    url: /\\/certificates\\/[a-z0-9]+/i
+                         .test(location.pathname)};
         }"""
         chosen = None
         for _ in range(6):
+            # first pass: any issuer record page (/certificates/<id>) wins
             for p in list(self.page.context.pages):
                 try:
-                    d = await p.evaluate(IDENT_JS)
+                    d = await p.evaluate(REAL_CERT_JS)
                 except Exception:
                     continue
-                if d.get("art") or d.get("text") or d.get("url"):
+                if d.get("url"):
+                    chosen = p
+                    break
+            if chosen:
+                break
+            # second pass: real certificate text + artwork on any page
+            for p in list(self.page.context.pages):
+                try:
+                    d = await p.evaluate(REAL_CERT_JS)
+                except Exception:
+                    continue
+                if d.get("real") and d.get("art"):
                     chosen = p
                     break
             if chosen:

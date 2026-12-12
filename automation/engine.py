@@ -92,7 +92,8 @@ class Engine:
                 for i, p in enumerate(reused, 1):
                     sid = generate_session_id(batch_id, i)
                     self.db.insert_session(sid, batch_id,
-                                           participant_id=p["id"])
+                                           participant_id=p["id"],
+                                           reused=True)
                     self.db.log(f"Reusing existing account for {sid} "
                                  f"({p['email']})", session_id=sid)
                 remaining = count - len(reused)
@@ -155,14 +156,14 @@ class Engine:
             return {"ok": True}
 
     def _reusable_participants(self, count: int) -> list[dict]:
-        """Participants with an existing account whose sessions never
-        produced a certificate - most recently seen first."""
+        """Participants with an existing account who NEVER got a certificate
+        in ANY session - most recently seen first."""
         rows = self.db.query(
             "SELECT DISTINCT p.* FROM participants p"
             " JOIN sessions s ON s.participant_id = p.id"
-            " WHERE s.certificate_path IS NULL"
-            " AND NOT EXISTS (SELECT 1 FROM certificates c"
-            "                 WHERE c.session_id = s.session_id)"
+            " WHERE NOT EXISTS (SELECT 1 FROM certificates c"
+            "                 JOIN sessions s2 ON s2.session_id = c.session_id"
+            "                 WHERE s2.participant_id = p.id)"
             " AND p.email IS NOT NULL AND p.email <> ''"
             " ORDER BY s.rowid DESC LIMIT ?", (count,))
         return rows
@@ -460,14 +461,11 @@ class Engine:
 
     async def _run_one(self, sid: str, batch_id: str,
                        retry_at: dict, failures: dict) -> None:
-        """Run one session. With parallel > 1 each call owns a dedicated
-        stealth browser; with parallel == 1 the batch-shared browser is
-        reused (fastest single-loop mode)."""
-        # parallel > 1: each concurrent loop owns a dedicated stealth
-        # browser; parallel == 1 reuses the single batch-shared browser
+        """Run one session. Each session owns a dedicated stealth browser
+        that is closed after certificate capture (fastest reliable mode)."""
         parallel = max(1, min(10, int(
             self.config.get("batch", {}).get("parallel", 1))))
-        own_browser = parallel > 1
+        own_browser = True  # Always close browser after each session
         session = self.db.get_session(sid)
         participant_row = None
         if session and session.get("participant_id"):
@@ -494,7 +492,12 @@ class Engine:
         started = time.monotonic()
         browser = None
         try:
-            browser = self._browser or await self._open_browser()
+            if own_browser:
+                # fresh stealth browser per session, closed in finally:
+                # never reuse a stopped one from self._browser
+                browser = await self._open_browser()
+            else:
+                browser = self._browser or await self._open_browser()
             try:
                 wf = CourseWorkflow(self.config, self.db, self.evidence)
                 trace = await wf.run(session, profile,
@@ -547,44 +550,13 @@ class Engine:
                         f"Session {sid} requeued "
                         f"(attempt {failures[sid]}, retry in 90s)",
                         session_id=sid)
-            try:
-                flow = "handover" if wf.course.get("handover") else "automatic"
-                history_note = analyzer.learn_from_trace(trace, self.db, flow)
-                if history_note:
-                    self.db.log(f"Workflow history: {history_note}", session_id=sid)
-                report = analyzer.diagnose(trace, None, db=self.db)
-                note = await asyncio.to_thread(
-                    analyzer.ai_assist, report, self.config.get("brain"))
-                self.db.log(f"Diagnosis [{sid}]: {note}", session_id=sid)
-                # diagnostics learning layer: one record per finished
-                # attempt, keyed by trace hash so refreshes/diagnosis
-                # retries never double-count
-                try:
-                    from automation import diagnostics
-                    sess = self.db.get_session(sid) or session
-                    logs = self.db.query(
-                        "SELECT message, session_id FROM logs"
-                        " WHERE session_id = ? ORDER BY rowid DESC LIMIT 400",
-                        (sid,))
-                    errs = self.db.query(
-                        "SELECT message, session_id FROM errors"
-                        " WHERE session_id = ? ORDER BY rowid DESC LIMIT 50",
-                        (sid,))
-                    sess = dict(sess)
-                    sess["mode"] = flow
-                    ev = diagnostics.build_evidence(sess, logs, errs)
-                    if self.db.record_attempt(ev):
-                        self.db.log(
-                            f"Diagnostics: attempt recorded "
-                            f"({ev['failure_category']} @ "
-                            f"{ev['first_unresolved_failure']})",
-                            session_id=sid)
-                except Exception as exc:  # noqa: BLE001
-                    self.db.log(f"Diagnostics record skipped: {exc}",
-                                level="WARNING", session_id=sid)
-            except Exception as exc:  # noqa: BLE001
-                self.db.log(f"Workflow diagnosis unavailable: {exc}",
-                            level="WARNING", session_id=sid)
+            # diagnosis tail runs in the background: the certificate is
+            # already saved, so the browser closes and the next loop
+            # starts within seconds instead of waiting on the brain
+            flow = "handover" if wf.course.get("handover") else "automatic"
+            asyncio.create_task(
+                self._diagnose_tail(sid, trace, flow, session,
+                                    failed_stage))
             if failed_stage:
                 self.db.record_error(
                     failed_stage["detail"], session_id=sid,
@@ -615,6 +587,47 @@ class Engine:
                     await browser.stop()
                 except Exception:
                     pass
+
+    async def _diagnose_tail(self, sid: str, trace: list, flow: str,
+                             session: dict, failed_stage: dict | None) -> None:
+        """Background diagnosis: workflow history, brain assist and the
+        diagnostics learning layer - off the critical path so the next
+        loop starts the moment the browser closes."""
+        try:
+            history_note = analyzer.learn_from_trace(trace, self.db, flow)
+            if history_note:
+                self.db.log(f"Workflow history: {history_note}",
+                           session_id=sid)
+            report = analyzer.diagnose(trace, None, db=self.db)
+            note = await asyncio.to_thread(
+                analyzer.ai_assist, report, self.config.get("brain"))
+            self.db.log(f"Diagnosis [{sid}]: {note}", session_id=sid)
+            try:
+                from automation import diagnostics
+                sess = self.db.get_session(sid) or session
+                logs = self.db.query(
+                    "SELECT message, session_id FROM logs"
+                    " WHERE session_id = ? ORDER BY rowid DESC LIMIT 400",
+                    (sid,))
+                errs = self.db.query(
+                    "SELECT message, session_id FROM errors"
+                    " WHERE session_id = ? ORDER BY rowid DESC LIMIT 50",
+                    (sid,))
+                sess = dict(sess)
+                sess["mode"] = flow
+                ev = diagnostics.build_evidence(sess, logs, errs)
+                if self.db.record_attempt(ev):
+                    self.db.log(
+                        f"Diagnostics: attempt recorded "
+                        f"({ev['failure_category']} @ "
+                        f"{ev['first_unresolved_failure']})",
+                        session_id=sid)
+            except Exception as exc:  # noqa: BLE001
+                self.db.log(f"Diagnostics record skipped: {exc}",
+                            level="WARNING", session_id=sid)
+        except Exception as exc:  # noqa: BLE001
+            self.db.log(f"Workflow diagnosis unavailable: {exc}",
+                        level="WARNING", session_id=sid)
 
     # ------------------------------------------------------------------
     def status(self) -> dict:

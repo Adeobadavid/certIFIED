@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     duration_seconds REAL,
     retry_count      INTEGER NOT NULL DEFAULT 0,
     last_error       TEXT,
-    certificate_path TEXT
+    certificate_path TEXT,
+    reused           INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_batch  ON sessions(batch_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
@@ -282,11 +283,11 @@ class Database:
     # sessions
     # ------------------------------------------------------------------
     def insert_session(self, session_id: str, batch_id: str,
-                       participant_id: int | None = None):
+                       participant_id: int | None = None, reused: int = 0):
         self.execute(
             "INSERT OR REPLACE INTO sessions(session_id, batch_id, participant_id,"
-            " status, retry_count) VALUES (?,?,?,'pending',0)",
-            (session_id, batch_id, participant_id),
+            " status, retry_count, reused) VALUES (?,?,?,'pending',0,?)",
+            (session_id, batch_id, participant_id, reused),
         )
 
     def update_session(self, session_id: str, **fields):

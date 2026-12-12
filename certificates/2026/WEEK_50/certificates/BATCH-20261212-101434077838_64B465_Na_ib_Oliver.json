@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261212-101434077838-S002-64B465",
+  "batch_id": "BATCH-20261212-101434077838",
+  "participant_name": "Na'ib Oliver",
+  "participant_email": "na'ib.oliver@yahoo.com",
+  "date": "2026-12-12",
+  "time": "10:24:10",
+  "datetime": "2026-12-12T10:24:10",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261212-101434077838_64B465_Na_ib_Oliver.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "6125c4e7b459c12eb27418766aade8746523819744e21b83937ad270a080b054",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

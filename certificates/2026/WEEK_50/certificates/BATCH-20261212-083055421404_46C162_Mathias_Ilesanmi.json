@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261212-083055421404-S001-46C162",
+  "batch_id": "BATCH-20261212-083055421404",
+  "participant_name": "Mathias Ilesanmi",
+  "participant_email": "mathias.ilesanmi@aol.com",
+  "date": "2026-12-12",
+  "time": "08:32:11",
+  "datetime": "2026-12-12T08:32:11",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261212-083055421404_46C162_Mathias_Ilesanmi.png",
+  "image_width": 1366,
+  "image_height": 900,
+  "sha256": "a5c968fadd223e79444598edfc4463f92424c179fa3057672a92ef8a0772716f",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "canvas[CANVAS]"
+  }
+}

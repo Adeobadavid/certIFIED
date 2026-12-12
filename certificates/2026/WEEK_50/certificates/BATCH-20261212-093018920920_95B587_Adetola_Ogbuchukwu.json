@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261212-093018920920-S001-95B587",
+  "batch_id": "BATCH-20261212-093018920920",
+  "participant_name": "Adetola Ogbuchukwu",
+  "participant_email": "adetola.ogbuchukwu@yahoo.com",
+  "date": "2026-12-12",
+  "time": "09:31:26",
+  "datetime": "2026-12-12T09:31:26",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261212-093018920920_95B587_Adetola_Ogbuchukwu.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "fbbe1ab9ff9fe69ed19726b0c1b3126d077d3ca0590e45e84b5819ba56523673",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

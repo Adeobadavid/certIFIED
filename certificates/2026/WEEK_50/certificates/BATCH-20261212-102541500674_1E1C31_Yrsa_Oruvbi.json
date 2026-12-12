@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261212-102541500674-S001-1E1C31",
+  "batch_id": "BATCH-20261212-102541500674",
+  "participant_name": "Yrsa Oruvbi",
+  "participant_email": "yrsa.oruvbi@ymail.com",
+  "date": "2026-12-12",
+  "time": "10:39:52",
+  "datetime": "2026-12-12T10:39:52",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261212-102541500674_1E1C31_Yrsa_Oruvbi.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "e3aa8826a329101e044a46ee3ddc6be28d3734190bb2aacc4aeafead715c489c",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

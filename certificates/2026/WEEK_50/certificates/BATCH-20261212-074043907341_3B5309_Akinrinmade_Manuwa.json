@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261212-074043907341-S001-3B5309",
+  "batch_id": "BATCH-20261212-074043907341",
+  "participant_name": "Akinrinmade Manuwa",
+  "participant_email": "akinrinmade.manuwa@mail.ng",
+  "date": "2026-12-12",
+  "time": "07:48:14",
+  "datetime": "2026-12-12T07:48:14",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261212-074043907341_3B5309_Akinrinmade_Manuwa.png",
+  "image_width": 632,
+  "image_height": 356,
+  "sha256": "a5c9dc33b5253fcb9d870eaa99ac2ee5a6edd93a38b0e164a99ee6f5dc9c0f63",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "img[IMG]"
+  }
+}

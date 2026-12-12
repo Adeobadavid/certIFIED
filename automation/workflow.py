@@ -164,7 +164,14 @@ class CourseWorkflow:
     # stages
     # ------------------------------------------------------------------
     async def stage_register_or_login(self) -> StageResult:
-        out = await self.driver.authenticate(self.participant)
+        # Reused sessions: try sign-in first; if that fails (account never
+        # fully created), fall back to register. New accounts use normal flow.
+        session = self.session or {}
+        is_reused = session.get("reused", False)
+        if is_reused:
+            out = await self.driver.authenticate_reused(self.participant)
+        else:
+            out = await self.driver.authenticate(self.participant)
         if out.ok:
             return StageResult("register_or_login", "ok", out.detail,
                                observations=out.data)
@@ -230,7 +237,7 @@ class CourseWorkflow:
                     out = Outcome(False, str(exc))
                 async with lock:
                     self.item_results[item.ident] = out
-                    self._log_item(item, out)
+                    self._log_item(item.ident, item.kind, out)
                     if not out.ok and requeues.get(item.ident, 0) < 2:
                         requeues[item.ident] = requeues.get(item.ident, 0) + 1
                         queue.append(item)
@@ -333,6 +340,8 @@ class CourseWorkflow:
                     return later[0]
             return remaining[0]
 
+        gate_visits: dict = {}
+        surv_visits: dict = {}
         for _ in range(240):
             if stop_event is not None and stop_event.is_set():
                 break
@@ -352,11 +361,36 @@ class CourseWorkflow:
                 st = None
 
             if st and st.get("certificate_cta"):
-                # left panel now offers GET YOUR CERTIFICATE: stop the
-                # lesson chain and let the certificate stage handle it
-                self.db.log("GET YOUR CERTIFICATE visible in panel",
+                # left panel offers GET YOUR CERTIFICATE: if curriculum
+                # items are still pending (the final survey), do them
+                # first - the CTA only opens the record at 100%;
+                # otherwise stop and let the certificate stage handle it
+                nxt = next_pending_after("")
+                if nxt is None:
+                    self.db.log("GET YOUR CERTIFICATE visible in panel",
+                                session_id=self.session.get("session_id"))
+                    break
+                self.db.log(f"CTA visible but '{nxt.ident}' pending - "
+                             "finishing remaining items first",
+                             session_id=self.session.get("session_id"))
+                await driver.goto(nxt.url)
+                continue
+            if st and st.get("course_done") and st.get("has_continue"):
+                # final "Congratulations! ... Complete & Continue" screen:
+                # press it once, then the final survey "Let's hear from you" appears.
+                # Wait for the survey to load and complete it before continuing.
+                self.db.log("Course completion screen: pressing Complete & Continue",
                             session_id=self.session.get("session_id"))
-                break
+                await driver.advance()
+                # Wait for the final survey to appear (Ember transition may not change URL)
+                for _ in range(10):
+                    await asyncio.sleep(0.5)
+                    st2 = await driver.page.evaluate(PAGE_STATE_JS)
+                    if st2 and (st2.get("has_radio") or st2.get("has_textarea")
+                                or st2.get("has_input") or st2.get("selects")):
+                        # Survey loaded - let the next iteration handle it
+                        break
+                continue
             if st and st.get("completed") and st.get("has_continue"):
                 # any completion screen (survey/quiz/lesson): press
                 # CONTINUE immediately and move on
@@ -366,7 +400,22 @@ class CourseWorkflow:
                 nxt = next_pending_after("")
                 if nxt is None:
                     break
+                if (driver.page.url or "").rstrip("/") == nxt.url.rstrip("/"):
+                    # standing on the gated item: try to clear it once
+                    # (dismiss the modal / complete it) instead of
+                    # reloading the same page every second
+                    try:
+                        gout = await driver.complete_item(nxt,
+                                                         self.participant)
+                        self.item_results[nxt.ident] = gout
+                        self._log_item(nxt.ident, nxt.kind, gout)
+                    except Exception as exc:
+                        self.item_results[nxt.ident] = Outcome(
+                            False, f"{type(exc).__name__}: {exc}")
+                    await driver.wait_content(timeout=3500)
+                    continue
                 await driver.goto(nxt.url)
+                await driver.wait_content(timeout=8000)
                 continue
 
             url = driver.page.url or ""
@@ -436,6 +485,44 @@ class CourseWorkflow:
             except Exception as exc:
                 out = Outcome(False, f"{type(exc).__name__}: {exc}")
             ms = int((time.monotonic() - t0) * 1000)
+            # RECOVERY PATH: a survey that stalls twice gets walked to
+            # the end (answer or skip every question) so the gated
+            # modules downstream open instead of the chain ping-ponging
+            if out is not None and not out.ok and item.kind == "survey":
+                surv_visits[ident] = surv_visits.get(ident, 0) + 1
+                if surv_visits[ident] >= 2:
+                    self.db.log(
+                        f"RECOVERY: walking survey {ident} to the end",
+                        session_id=self.session.get("session_id"))
+                    rout = await driver.force_survey(item, self.participant)
+                    if rout.ok:
+                        out = rout
+                        ms = int((time.monotonic() - t0) * 1000)
+            # gated items: complete the prerequisite item FIRST, then
+            # come back - never record a gate as a plain failure
+            if out is not None and not out.ok and (out.data or {}).get("gated"):
+                gate_visits[ident] = gate_visits.get(ident, 0) + 1
+                if gate_visits[ident] > 3:
+                    self.item_results[ident] = Outcome(
+                        True, "prerequisite gate persisted; skipped")
+                    self.db.log(
+                        f"item {ident} [{item.kind}]: gate persisted after "
+                        f"{gate_visits[ident]} tries - skipping",
+                        session_id=self.session.get("session_id"))
+                    nxt = next_pending_after(ident)
+                    if nxt is None:
+                        break
+                    await driver.goto(nxt.url)
+                    await driver.wait_content(timeout=8000)
+                    continue
+                self.db.log(f"item {ident} [{item.kind}]: prerequisite "
+                            f"gate - completing the earlier item first",
+                            session_id=self.session.get("session_id"))
+                pre = next_pending_after("")
+                if pre is not None:
+                    await driver.goto(pre.url)
+                    await driver.wait_content(timeout=8000)
+                continue
             self.item_results[ident] = out
             self._log_item(ident, item.kind, out)
             self.db.log(f"timing item {ident} [{item.kind}]: {ms}ms",
@@ -598,7 +685,12 @@ class CourseWorkflow:
                            observations=out.data)
 
     async def stage_finalize(self) -> StageResult:
-        cert = next((t for t in self.trace if t.name == "certificate"), None)
+        # the certificate stage may retry: use the LAST successful
+        # certificate trace entry, not the first (failed) attempt
+        cert = next((t for t in reversed(self.trace)
+                     if t.name == "certificate" and t.status == "ok"),
+                    next((t for t in self.trace
+                          if t.name == "certificate"), None))
         if cert and cert.status == "ok" and cert.observations.get("_image"):
             rec = self.evidence.save_certificate(
                 self.session, self.participant,

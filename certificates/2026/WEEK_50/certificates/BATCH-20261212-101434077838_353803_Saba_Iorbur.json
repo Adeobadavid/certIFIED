@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261212-101434077838-S001-353803",
+  "batch_id": "BATCH-20261212-101434077838",
+  "participant_name": "Saba Iorbur",
+  "participant_email": "saba.iorbur@ymail.com",
+  "date": "2026-12-12",
+  "time": "10:16:02",
+  "datetime": "2026-12-12T10:16:02",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261212-101434077838_353803_Saba_Iorbur.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "24d6400bfd4fc2a143701e2ecd7bf9afbc1428c793ff75bbacf8f4c0014d5e5d",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

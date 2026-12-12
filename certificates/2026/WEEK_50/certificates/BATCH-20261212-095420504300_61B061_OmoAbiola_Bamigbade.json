@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261212-095420504300-S001-61B061",
+  "batch_id": "BATCH-20261212-095420504300",
+  "participant_name": "OmoAbiola Bamigbade",
+  "participant_email": "omoabiola.bamigbade@mail.ng",
+  "date": "2026-12-12",
+  "time": "09:55:18",
+  "datetime": "2026-12-12T09:55:18",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261212-095420504300_61B061_OmoAbiola_Bamigbade.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "d98fc52a4efc9dc2b93cbb7ae8d10695a5604150a5bb2ee705006f083a7bc2e8",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}
