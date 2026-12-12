@@ -1560,10 +1560,27 @@ class ThinkificDriver:
                 ".map(b => (b.innerText || '').trim()).slice(0, 8)")
         except Exception:
             pass
+        # stall diagnostic: dump every visible input with its state so the
+        # next failure says exactly why the field didn't take the value
+        fields: list[dict] = []
+        try:
+            fields = await frame.evaluate("""() =>
+                Array.from(document.querySelectorAll(
+                  'input, textarea, select')).map(el => ({
+                    tag: el.tagName, type: el.getAttribute('type') || '',
+                    name: el.getAttribute('name') || '',
+                    ph: el.getAttribute('placeholder') || '',
+                    val: (el.value || '').slice(0, 20),
+                    vis: el.offsetParent !== null,
+                    dis: !!el.disabled,
+                  })).filter(r => r.vis).slice(0, 10)""")
+        except Exception:
+            pass
         return Outcome(False,
                        f"survey stalled after {answered} questions "
                        f"({self._last_confirm_err or 'no progress'}) "
                        f"steps={steps[:6]} buttons={btns} "
+                       f"fields={fields} "
                        f"url={(frame.url or '')[:90]}",
                        {"answered": answered, "steps": steps})
 

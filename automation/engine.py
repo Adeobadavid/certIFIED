@@ -84,14 +84,28 @@ class Engine:
             batch_id = batch_override or new_batch_id()
             if not (batch_override
                     and self.db.count_sessions(batch_id=batch_id)):
-                profiles = generate_batch(count, batch_id,
-                                          scenario=scenario or "default",
-                                          scenarios=scenarios)
-                for p in profiles:
-                    pid = self.db.insert_participant(p,
-                                                     session_id=p["session_id"])
-                    self.db.insert_session(p["session_id"], batch_id,
-                                          participant_id=pid)
+                # REUSE FIRST: participants whose account exists but whose
+                # session never produced a certificate are re-queued with
+                # their existing identity; new accounts only when exhausted.
+                from data.generator import generate_session_id
+                reused = self._reusable_participants(count)
+                for i, p in enumerate(reused, 1):
+                    sid = generate_session_id(batch_id, i)
+                    self.db.insert_session(sid, batch_id,
+                                           participant_id=p["id"])
+                    self.db.log(f"Reusing existing account for {sid} "
+                                 f"({p['email']})", session_id=sid)
+                remaining = count - len(reused)
+                if remaining > 0:
+                    profiles = generate_batch(
+                        remaining, batch_id,
+                        scenario=scenario or "default",
+                        scenarios=scenarios)
+                    for p in profiles:
+                        pid = self.db.insert_participant(
+                            p, session_id=p["session_id"])
+                        self.db.insert_session(p["session_id"], batch_id,
+                                               participant_id=pid)
                 queued = count
             else:
                 queued = len(self.db.pending_session_ids(batch_id))
@@ -139,6 +153,19 @@ class Engine:
                 task.get_loop().call_soon_threadsafe(task.cancel)
             self.db.log("Stop requested")
             return {"ok": True}
+
+    def _reusable_participants(self, count: int) -> list[dict]:
+        """Participants with an existing account whose sessions never
+        produced a certificate - most recently seen first."""
+        rows = self.db.query(
+            "SELECT DISTINCT p.* FROM participants p"
+            " JOIN sessions s ON s.participant_id = p.id"
+            " WHERE s.certificate_path IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM certificates c"
+            "                 WHERE c.session_id = s.session_id)"
+            " AND p.email IS NOT NULL AND p.email <> ''"
+            " ORDER BY s.rowid DESC LIMIT ?", (count,))
+        return rows
 
     # ------------------------------------------------------------------
     # manual resume: participant signs in by hand, we watch for the
