@@ -245,27 +245,40 @@ MUTATION_WAIT_JS = """
 
 # Fill the survey's free-text field in-page: sets the value and fires
 # the input/change events Ember listens to, so Confirm enables.
+# IMPORTANT: search the survey/content container FIRST - the sidebar's
+# "Search by lesson title" is also a visible input[type=text] and used
+# to swallow the answer, leaving the phone field empty and CONFIRM dead.
 FILL_FIELD_JS = """
 (args) => {
   const value = args[0];
-  const root = document.querySelector('.course-player__survey')
-            || document.querySelector('.course-player__content')
-            || document;
-  const sels = ['textarea', 'input[type="text"]', 'input[type="tel"]',
-                'input:not([type])', 'input'];
-  for (const s of sels) {
-    for (const el of root.querySelectorAll(s)) {
-      // fill the VISIBLE field; React/Angular controlled inputs need
-      // the native setter so the framework's value tracker sees the change
-      if (el.offsetParent === null || el.disabled) continue;
-      const proto = Object.getPrototypeOf(el);
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value')
-                     && Object.getOwnPropertyDescriptor(proto, 'value').set;
-      if (setter) setter.call(el, value); else el.value = value;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      el.dispatchEvent(new Event('blur', { bubbles: true }));
-      return s;
+  const roots = [
+    document.querySelector('.course-player__survey'),
+    document.querySelector('.course-player__content'),
+    document.querySelector('.course-player'),
+    document,
+  ];
+  const seen = new Set();
+  for (const root of roots) {
+    if (!root || seen.has(root)) continue;
+    seen.add(root);
+    const sels = ['input[type="text"]', 'input[type="tel"]',
+                  'textarea', 'input:not([type])'];
+    for (const s of sels) {
+      for (const el of root.querySelectorAll(s)) {
+        // skip the search box and any hidden/disabled field; controlled
+        // inputs need the native setter so the framework sees the change
+        if (el.offsetParent === null || el.disabled) continue;
+        const ph = (el.getAttribute('placeholder') || '').toLowerCase();
+        if (/search/.test(ph)) continue;
+        const proto = Object.getPrototypeOf(el);
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')
+                       && Object.getOwnPropertyDescriptor(proto, 'value').set;
+        if (setter) setter.call(el, value); else el.value = value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        return s;
+      }
     }
   }
   return '';
@@ -1402,26 +1415,23 @@ class ThinkificDriver:
                 pass  # handled below
             elif state.get("hasTextarea") or state.get("hasInput"):
                 value = self._text_answer(prompt, answers)
-                # DOM-level fill: locator actionability kept missing the
-                # field, so set the value in-page and fire the events
+                # DOM-level fill: use native setter for React controlled components
                 filled = await frame.evaluate(FILL_FIELD_JS, [value])
                 if not filled:
-                    # the "Location" question is a TYPED input even when a
-                    # select exists elsewhere - try every field on the page
+                    # fallback: try all visible text/tel inputs specifically for phone
                     filled = await frame.evaluate("""(value) => {
                         const fields = document.querySelectorAll(
-                          'textarea, input[type="text"], input[type="tel"],'
-                          + ' input:not([type]), [contenteditable="true"]');
+                          'input[type="text"], input[type="tel"],'
+                          + ' textarea, input:not([type])');
                         for (const f of fields) {
-                          if (f.offsetParent === null) continue;
-                          f.focus();
-                          f.value = value;
-                          f.dispatchEvent(new Event('input',
-                            {bubbles: true}));
-                          f.dispatchEvent(new Event('change',
-                            {bubbles: true}));
-                          f.dispatchEvent(new Event('blur',
-                            {bubbles: true}));
+                          if (f.offsetParent === null || f.disabled) continue;
+                          const proto = Object.getPrototypeOf(f);
+                          const setter = Object.getOwnPropertyDescriptor(proto, 'value')
+                                         && Object.getOwnPropertyDescriptor(proto, 'value').set;
+                          if (setter) setter.call(f, value); else f.value = value;
+                          f.dispatchEvent(new Event('input', {bubbles: true}));
+                          f.dispatchEvent(new Event('change', {bubbles: true}));
+                          f.dispatchEvent(new Event('blur', {bubbles: true}));
                           return true;
                         }
                         return false;
@@ -1495,15 +1505,20 @@ class ThinkificDriver:
                 break
             next_prompt = state.get("text", "")
             next_prog = state.get("progress") or ""
+            # Stuck detection: if progress didn't advance AND prompt is same,
+            # the CONFIRM didn't register - re-answer the SAME question
             if next_prompt == last_prompt and next_prog == prog_before:
-                # same question still showing: re-answer it (a wrong answer
-                # reveals the correct one), then continue the progression
                 repeats += 1
                 if repeats >= 3:
                     break
             else:
                 repeats = 0
             last_prompt = next_prompt
+            # If we detected no advancement but still have a question, force
+            # re-fill and re-confirm to push through React's controlled form
+            if not advanced and answered > 0:
+                # Small delay then retry the same question
+                await asyncio.sleep(0.5)
             if repeats:
                 # stuck question: the platform reveals the right answer -
                 # remember it for every future loop
