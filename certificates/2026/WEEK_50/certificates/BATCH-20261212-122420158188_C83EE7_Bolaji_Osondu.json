@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261212-122420158188-S003-C83EE7",
+  "batch_id": "BATCH-20261212-122420158188",
+  "participant_name": "Bolaji Osondu",
+  "participant_email": "bolaji.osondu@hotmail.com",
+  "date": "2026-12-12",
+  "time": "13:18:54",
+  "datetime": "2026-12-12T13:18:54",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261212-122420158188_C83EE7_Bolaji_Osondu.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "9ed40974696abac36f1cf71c6970c114f0699f66d09efd6095100800ce4ef022",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

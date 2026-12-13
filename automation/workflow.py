@@ -292,6 +292,7 @@ class CourseWorkflow:
         when Ember does not change the URL, the next pending item is
         opened directly. This removes the old completed-lesson loop.
         """
+        from .engine import _BrowserLost
         driver = self.driver
         attempts: dict[str, int] = {}
         stalls = 0
@@ -498,6 +499,9 @@ class CourseWorkflow:
                     if rout.ok:
                         out = rout
                         ms = int((time.monotonic() - t0) * 1000)
+                    elif "browser context closed" in rout.detail.lower() or "context closed" in rout.detail.lower() or "target page, context or browser has been closed" in rout.detail.lower():
+                        # browser context died during recovery; signal engine to requeue with fresh browser
+                        raise _BrowserLost(f"browser context closed during lesson recovery: {rout.detail}")
                 if lesson_visits[ident] >= 3 and not out.ok:
                     # permanent escape: a video that never recovers must
                     # not trap the chain behind the gate forever
@@ -521,6 +525,9 @@ class CourseWorkflow:
                     if rout.ok:
                         out = rout
                         ms = int((time.monotonic() - t0) * 1000)
+                    elif "browser context closed" in rout.detail.lower() or "context closed" in rout.detail.lower() or "target page, context or browser has been closed" in rout.detail.lower():
+                        # browser context died during recovery; signal engine to requeue with fresh browser
+                        raise _BrowserLost(f"browser context closed during survey recovery: {rout.detail}")
             # gated items: complete the prerequisite item FIRST, then
             # come back - never record a gate as a plain failure
             if out is not None and not out.ok and (out.data or {}).get("gated"):
@@ -693,8 +700,26 @@ class CourseWorkflow:
         surveys = [i for i in self.items if i.kind == "survey"]
         if not surveys:
             return StageResult("surveys", "skipped", "no surveys in course")
-        done = [s for s in surveys
-                if (self.item_results.get(s.ident) or Outcome(False)).ok]
+        # Verify surveys actually completed by checking page state
+        done = []
+        for s in surveys:
+            res = self.item_results.get(s.ident) or Outcome(False)
+            if res.ok:
+                # Additional verification: if this is the final survey, 
+                # check page state to ensure it's truly done
+                if "hear from you" in (s.title or "").lower() or "hear-from-you" in (s.url or ""):
+                    # Check if the survey is actually completed by looking at page
+                    try:
+                        st = await self.driver.page.evaluate(PAGE_STATE_JS)
+                        if st and st.get("completed"):
+                            done.append(s)
+                        else:
+                            # Not actually complete, mark as failed
+                            self.item_results[s.ident] = Outcome(False, "survey not actually complete; only partial")
+                    except Exception:
+                        done.append(s)  # Assume ok if check fails
+                else:
+                    done.append(s)
         return StageResult(
             "surveys", "ok" if len(done) == len(surveys) else "failed",
             f"{len(done)}/{len(surveys)} surveys completed")

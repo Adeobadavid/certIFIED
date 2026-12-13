@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261213-041511586583-S002-3AB460",
+  "batch_id": "BATCH-20261213-041511586583",
+  "participant_name": "Ikechukwu Oty",
+  "participant_email": "ikechukwu.oty@ymail.com",
+  "date": "2026-12-13",
+  "time": "05:01:47",
+  "datetime": "2026-12-13T05:01:47",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261213-041511586583_3AB460_Ikechukwu_Oty.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "48d78eab190f36df9a3ff21cf3267f09a638d12c7285290e599ea3b16462e5fd",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

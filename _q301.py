@@ -1,0 +1,4 @@
+﻿from data.database import Database
+db = Database()
+for s in db.query("SELECT session_id, status, duration_seconds FROM sessions WHERE batch_id = ? ORDER BY rowid", ("BATCH-20261213-041511586583",)):
+    print("SESSION:", s["session_id"], s["status"], s["duration_seconds"])

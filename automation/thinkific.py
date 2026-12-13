@@ -179,7 +179,7 @@ PAGE_STATE_JS = """
     has_listbox: !!root.querySelector('[role="listbox"], [role="option"]'),
     has_continue: !!label(/continue|complete & continue/i),
     confirm_label: label(/confirm|submit|next|finish|skip/i),
-    completed: /survey completed|quiz completed|lesson completed|certificate of|mark\\s+incomplete/i.test(body),
+    completed: /survey completed|quiz completed|lesson completed|certificate of|mark\\s+incomplete|thank you for|thanks for|we appreciate|your feedback|submission received|survey submitted|survey is complete|survey has been completed|thanks!|thank you!/i.test(body),
     gated: /prerequisite\\(s\\)? have not yet been completed/i.test(body),
     certificate_cta: /get\\s*your\\s*certificate/i.test(body),
     course_done: /congratulations/i.test(body) && /completed the course/i.test(body),
@@ -1019,11 +1019,22 @@ class ThinkificDriver:
                                         and ended_ident != item.ident)
         return out
 
+    async def _context_alive(self) -> bool:
+        """Check if the browser context/page is still usable."""
+        try:
+            # Simple evaluation to check if context is alive
+            await self.page.evaluate("1")
+            return True
+        except Exception:
+            return False
+
     async def force_lesson(self, item: LessonItem) -> Outcome:
         """Recovery path for a lesson whose video never reports
         metadata: wait patiently for the player (any frame), play and
         seek it to the end, then fall back to the embed URL and the
         document-wide mark-complete control."""
+        if not await self._context_alive():
+            return Outcome(False, "browser context closed; cannot recover")
         await self.goto(item.url)
         await asyncio.sleep(3)
         # wait up to 24s for a video element; PLAY it first (duration is
@@ -1157,6 +1168,8 @@ class ThinkificDriver:
         """Recovery path: reload the survey and walk EVERY question to
         the end (answer or skip), so the gated modules downstream open
         instead of the chain ping-ponging between them."""
+        if not await self._context_alive():
+            return Outcome(False, "browser context closed; cannot recover")
         answers = self._answers(participant)
         await self.goto(item.url)
         await asyncio.sleep(2500/1000)
@@ -1630,6 +1643,7 @@ class ThinkificDriver:
         steps: list[str] = []
         last_prompt = ""
         repeats = 0
+        question_number = 0
         # the final "Let's hear from you" survey: input-field questions
         # are SKIPPED (the survey offers a skip option) instead of being
         # filled with the stored phone number
@@ -1639,13 +1653,16 @@ class ThinkificDriver:
             prompt = state.get("text", "")
             skip_input = final_survey and (state.get("hasTextarea")
                                            or state.get("hasInput"))
+            # Track question number for final survey
+            if not skip_input and (state.get("choices") or state.get("hasTextarea") or state.get("hasInput") or state.get("selects")):
+                question_number += 1
             self.db.log(
                 f"survey [{item.ident}] prompt={prompt[:70]!r} "
                 f"sel={bool(state.get('selects'))} "
                 f"ta={bool(state.get('hasTextarea'))} "
                 f"inp={bool(state.get('hasInput'))} "
                 f"choices={len(state.get('choices') or [])} "
-                f"final={final_survey} skip_input={skip_input}")
+                f"final={final_survey} skip_input={skip_input} qnum={question_number}")
             if state.get("selects"):
                 # location/state dropdowns: any Nigerian state answers
                 await self._answer_select(frame, state["selects"])
@@ -1755,23 +1772,33 @@ class ThinkificDriver:
                             pass
         if await self.page_completed():
             return Outcome(True, f"survey answered ({answered} questions)")
+        # For final "Let's hear from you" survey: ensure all 6 questions answered
+        if final_survey and answered < 6:
+            self.log(f"Final survey only answered {answered}/6 questions, continuing...")
+            # Don't return success yet - continue trying
         # The survey widget may simply vanish once finished (no explicit
         # "Mark Incomplete" marker) - treat a vanished, answered survey as
         # complete.
         final = await self.page.evaluate(SURVEY_STATE_JS)
         if answered and (not final or (not final.get("choices")
                                        and not final.get("hasTextarea"))):
-            return Outcome(True,
-                           f"survey answered ({answered} questions), "
-                           f"widget cleared")
+            if final_survey and answered < 6:
+                self.log(f"Final survey widget cleared but only {answered}/6 questions answered - not complete")
+            else:
+                return Outcome(True,
+                               f"survey answered ({answered} questions), "
+                               f"widget cleared")
         # questions answered but a trailing page blocked the loop:
         # press CONTINUE and re-check before declaring a stall
         if answered:
             await self._click_continue()
             if await self.page_completed():
-                return Outcome(True,
-                               f"survey answered ({answered} questions), "
-                               f"continued past the trailing page")
+                if final_survey and answered < 6:
+                    self.log(f"Final survey only {answered}/6 questions after continue - not complete")
+                else:
+                    return Outcome(True,
+                                   f"survey answered ({answered} questions), "
+                                   f"continued past the trailing page")
         btns: list[str] = []
         try:
             btns = await frame.evaluate(

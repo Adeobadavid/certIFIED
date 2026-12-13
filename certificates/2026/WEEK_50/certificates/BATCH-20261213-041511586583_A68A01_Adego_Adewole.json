@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261213-041511586583-S003-A68A01",
+  "batch_id": "BATCH-20261213-041511586583",
+  "participant_name": "Adego Adewole",
+  "participant_email": "adego.adewole@gmail.com",
+  "date": "2026-12-13",
+  "time": "05:24:53",
+  "datetime": "2026-12-13T05:24:53",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261213-041511586583_A68A01_Adego_Adewole.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "46713dee525a21fc26d75379c8bf51a6479210ccb8e1765ca0cc1a46f9116554",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

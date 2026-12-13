@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261213-041511586583-S001-00790F",
+  "batch_id": "BATCH-20261213-041511586583",
+  "participant_name": "Akunyili Ajike",
+  "participant_email": "akunyili.ajike@live.com",
+  "date": "2026-12-13",
+  "time": "05:01:24",
+  "datetime": "2026-12-13T05:01:24",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261213-041511586583_00790F_Akunyili_Ajike.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "b9e59bf8a5f94c1719eff59a8a5379fdd75983832d11ed78a4999e1ab6ce8fc5",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}
