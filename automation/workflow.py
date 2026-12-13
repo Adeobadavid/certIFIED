@@ -497,8 +497,15 @@ class CourseWorkflow:
                         session_id=self.session.get("session_id"))
                     rout = await driver.force_lesson(item)
                     if rout.ok:
-                        out = rout
-                        ms = int((time.monotonic() - t0) * 1000)
+                        # VERIFY the item is actually complete on the platform
+                        if await driver.is_completed():
+                            out = rout
+                            ms = int((time.monotonic() - t0) * 1000)
+                        else:
+                            self.db.log(
+                                f"RECOVERY force_lesson reported ok but item {ident} not complete on platform",
+                                session_id=self.session.get("session_id"))
+                            out = Outcome(False, "recovery reported ok but platform not complete")
                     elif "browser context closed" in rout.detail.lower() or "context closed" in rout.detail.lower() or "target page, context or browser has been closed" in rout.detail.lower():
                         # browser context died during recovery; signal engine to requeue with fresh browser
                         raise _BrowserLost(f"browser context closed during lesson recovery: {rout.detail}")
@@ -523,8 +530,15 @@ class CourseWorkflow:
                         session_id=self.session.get("session_id"))
                     rout = await driver.force_survey(item, self.participant)
                     if rout.ok:
-                        out = rout
-                        ms = int((time.monotonic() - t0) * 1000)
+                        # VERIFY the survey is actually complete on the platform
+                        if await driver.is_completed():
+                            out = rout
+                            ms = int((time.monotonic() - t0) * 1000)
+                        else:
+                            self.db.log(
+                                f"RECOVERY force_survey reported ok but item {ident} not complete on platform",
+                                session_id=self.session.get("session_id"))
+                            out = Outcome(False, "recovery reported ok but platform not complete")
                     elif "browser context closed" in rout.detail.lower() or "context closed" in rout.detail.lower() or "target page, context or browser has been closed" in rout.detail.lower():
                         # browser context died during recovery; signal engine to requeue with fresh browser
                         raise _BrowserLost(f"browser context closed during survey recovery: {rout.detail}")

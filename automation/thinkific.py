@@ -1141,6 +1141,7 @@ class ThinkificDriver:
                 await asyncio.sleep(2)
             except Exception:
                 pass
+        # VERIFY the item is actually complete on the platform
         if await self.page_completed():
             return Outcome(True, "video completed (recovery)")
         # mark-complete control anywhere on the document
@@ -1172,7 +1173,24 @@ class ThinkificDriver:
             return Outcome(False, "browser context closed; cannot recover")
         answers = self._answers(participant)
         await self.goto(item.url)
-        await asyncio.sleep(2500/1000)
+        # Wait patiently for the survey widget to fully render
+        await asyncio.sleep(5)
+        # Wait for the survey widget to actually appear
+        frame, state = await self._survey_target()
+        if not state or (not state.get("choices")
+                         and not state.get("hasTextarea")
+                         and not state.get("selects")
+                         and not state.get("hasInput")):
+            # Try one more time with longer wait
+            self.log("Survey widget not found, waiting longer...")
+            await asyncio.sleep(10)
+            frame, state = await self._survey_target()
+        if not state or (not state.get("choices")
+                         and not state.get("hasTextarea")
+                         and not state.get("selects")
+                         and not state.get("hasInput")):
+            return Outcome(False, "survey widget never rendered in recovery")
+        self.log(f"Survey recovery: widget found, walking {len(state.get('choices') or [])} questions")
         for _ in range(40):
             st = await self.page.evaluate(PAGE_STATE_JS)
             if st and st.get("completed"):
@@ -1180,6 +1198,7 @@ class ThinkificDriver:
                 return Outcome(True, "survey completed (recovery)")
             if await self.page_completed():
                 return Outcome(True, "survey completed (recovery)")
+            # Re-acquire the live widget each iteration
             frame, state = await self._survey_target()
             if not state or (not state.get("choices")
                              and not state.get("hasTextarea")
@@ -1192,8 +1211,6 @@ class ThinkificDriver:
             if state.get("selects"):
                 await self._answer_select(frame, state["selects"])
             elif state.get("hasTextarea") or state.get("hasInput"):
-                # input-field question: SKIP via the survey's own skip
-                # control when one exists, else fill it
                 skipped = await frame.evaluate("""() => {
                     const b = Array.from(document.querySelectorAll(
                         'button, a')).find(x => /skip/i.test(
@@ -1221,6 +1238,16 @@ class ThinkificDriver:
             await asyncio.sleep(300/1000)
             await self._confirm(frame, prefer_skip=True)
             await asyncio.sleep(300/1000)
+            # After each question, check if survey is actually complete on platform
+            if await self.page_completed():
+                return Outcome(True, "survey completed (recovery)")
+        # Final verification: ensure survey is actually complete on platform
+        if await self.page_completed():
+            return Outcome(True, "survey completed (recovery)")
+        # If widget cleared but page says complete, accept it
+        final = await self.page.evaluate(SURVEY_STATE_JS)
+        if not final or (not final.get("choices") and not final.get("hasTextarea") and not final.get("selects") and not final.get("hasInput")):
+            return Outcome(True, "survey widget cleared (recovery)")
         return Outcome(True, "survey walked (recovery)")
 
     async def _click_continue(self) -> bool:
@@ -1626,9 +1653,9 @@ class ThinkificDriver:
                          and not state.get("hasTextarea")
                          and not state.get("selects")
                          and not state.get("hasInput")):
-            # half-rendered or completion screen: one quick reload
+            # half-rendered or completion screen: wait longer for survey to load
             await self.goto(item.url)
-            await asyncio.sleep(800/1000)
+            await asyncio.sleep(5)  # wait longer for survey to render
             st1 = await self.page.evaluate(PAGE_STATE_JS)
             if st1 and st1.get("completed"):
                 await self._click_continue()
@@ -1639,6 +1666,8 @@ class ThinkificDriver:
                          and not state.get("selects")
                          and not state.get("hasInput")):
             return Outcome(False, "survey widget never rendered")
+        # Wait a bit more for the widget to fully stabilize before answering
+        await asyncio.sleep(2)
         answered = 0
         steps: list[str] = []
         last_prompt = ""
