@@ -164,24 +164,22 @@ def create_app() -> Flask:
     def api_certificates():
         certs = engine.evidence.browse()
         for cert in certs:
-            # Use the actual stored image_path to construct URL
             image_path = cert.get("image_path", "")
-            if image_path and os.path.exists(image_path):
-                # File exists locally - use the relative path
-                try:
-                    rel = os.path.relpath(image_path, os.path.join(BASE_DIR, "certificates"))
-                    cert["url"] = "/certificates/" + rel.replace(os.sep, "/")
-                except ValueError:
-                    cert["url"] = None
+            year = cert.get("year")
+            week = cert.get("week")
+            
+            # Extract filename from path (handles both local and Drive paths with mixed slashes)
+            if image_path:
+                # Normalize path separators and get basename
+                normalized = image_path.replace("\\", "/")
+                image_file = normalized.split("/")[-1]
             else:
-                # Try Drive path from year/week/filename in cert record
-                year = cert.get("year")
-                week = cert.get("week")
-                image_file = cert.get("image_file") or os.path.basename(cert.get("image_path", ""))
-                if year and week and image_file:
-                    cert["url"] = f"/certificates/{year}/{week}/{image_file}"
-                else:
-                    cert["url"] = None
+                image_file = cert.get("image_file", "")
+            
+            if year and week and image_file:
+                cert["url"] = f"/certificates/{year}/{week}/{image_file}"
+            else:
+                cert["url"] = None
         return jsonify(certs)
 
     # ------------------------------------------------------------------

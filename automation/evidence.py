@@ -192,8 +192,15 @@ class EvidenceManager:
         os.replace(tmp, INDEX_PATH)
 
     def browse(self) -> list[dict]:
-        """List captured certificates for the dashboard gallery."""
-        return self.db.list_certificates(limit=500)
+        """List captured certificates for the dashboard gallery.
+        Only returns certificates with existing files (local or Drive)."""
+        all_certs = self.db.list_certificates(limit=500)
+        valid = []
+        for cert in all_certs:
+            path = cert.get("image_path", "")
+            if path and os.path.exists(path):
+                valid.append(cert)
+        return valid
 
     @staticmethod
     def open_image(path: str) -> bool:
