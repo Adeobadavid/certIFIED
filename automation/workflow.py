@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 
 from .browser import BrowserSession
@@ -286,50 +287,104 @@ class CourseWorkflow:
             pass
 
     async def _stage_sequential(self, stop_event) -> StageResult:
-        """Complete items in platform order with exactly one advancement.
+        """Complete every item in platform order - strictly progressive.
 
-        A completed page is never re-opened merely to press CONTINUE;
-        when Ember does not change the URL, the next pending item is
-        opened directly. This removes the old completed-lesson loop.
+        Invariants enforced here (these are what the old chain broke):
+
+        * an item counts as done ONLY when the platform confirms it;
+        * a failed item is NEVER dropped from the queue and is NEVER
+          marked "ok" - it stays pending and is retried;
+        * the chain never advances past an unfinished item: the next
+          item is opened only once the current one verified complete;
+        * partially completed work is detected (module "3/5", survey
+          "Question 6 of 7") and finished, never skipped;
+        * when the course is done, the end-of-course CONTINUE is
+          pressed and the final survey is completed before the CTA;
+        * if the sweep ends with work left, the curriculum is
+          re-harvested and a recovery sweep re-takes every missing
+          item through the very same normal path.
         """
         from .engine import _BrowserLost
+        from .thinkific import PAGE_STATE_JS
         driver = self.driver
+        sid = self.session.get("session_id")
+
+        MAX_ITEM_ATTEMPTS = 4       # attempts per item inside one sweep
+        MAX_SWEEPS = 3              # recovery sweeps after the first pass
+
         attempts: dict[str, int] = {}
+        tried: set[str] = set()
         stalls = 0
-        if parse_kind(driver.page.url or "")[0] is None:
-            # not standing on an item yet (fresh login): jump straight to
-            # the first incomplete item - no detour through the root
-            nxt0 = first_pending()
-            await driver.goto(nxt0.url if nxt0 is not None else PLAYER)
-            await asyncio.sleep(300 / 1000)
+        gate_visits: dict = {}
+        surv_visits: dict = {}
+        lesson_visits: dict = {}
+        done_presses = 0
+        sweep = 0
+        # chapters the platform reports as PARTIALLY complete ("3/5"):
+        # their unfinished items are taken first so a half-finished
+        # module can never be walked past
+        partial_chapters: set[str] = set()
+        # items the platform still reports as unfinished inside a
+        # partial module - they are ALWAYS retried, even when the
+        # curriculum harvest wrongly flags them as complete
+        force_reopen: set[str] = set()
+
+        def norm(text: str) -> str:
+            return " ".join((text or "").lower().split())
+
+        def chapter_key(text: str) -> str:
+            """Chapter name without the platform's "3 / 4 Completed" tail."""
+            t = norm(text)
+            t = re.sub(r"\b\d+\s*(?:/|of)\s*\d+\s*(?:completed)?\s*$", "", t)
+            t = re.sub(r"\s*\(\s*\d+\s*(?:/|of)\s*\d+\s*\)\s*$", "", t)
+            return t.strip()
 
         def pending_items(exclude: str = "") -> list[LessonItem]:
-            # failed items with attempts left stay in the queue - quizzes
-            # are the certificate gate, they must be retried
+            """Every item the platform has not confirmed complete.
+
+            A failed item stays in this list forever - dropping it was
+            the bug that let whole modules be skipped.
+
+            IMPORTANT: Do NOT trust `platform_completed` from harvest -
+            the DOM "completed" class is unreliable. Only trust:
+            1. Our own verified completions (item_results with ok=True)
+            2. force_reopen set (items we KNOW need re-doing)
+            """
             out = []
             for i in self.items:
                 if i.ident == exclude:
                     continue
-                if getattr(i, "platform_completed", False):
-                    continue
+                # Only skip if WE verified it complete (item_results)
                 res = self.item_results.get(i.ident)
-                if res is not None and res.ok:
-                    continue
-                if res is not None and attempts.get(i.ident, 0) >= 2:
+                if res is not None and res.ok and i.ident not in force_reopen:
                     continue
                 out.append(i)
             return out
 
-        def first_pending() -> LessonItem | None:
-            # after a relogin, jump straight to the first item the platform
-            # has not marked complete - no detour through the player root
-            remaining = pending_items()
-            return remaining[0] if remaining else None
-
         def completed_count() -> int:
             return len(self.items) - len(pending_items())
 
+        def next_target(exclude: str = "") -> LessonItem | None:
+            """Next pending item we have not attempted in this sweep.
+
+            Items inside a partially completed module ("3/5") come
+            first - the platform is explicitly telling us that module
+            still has work in it.
+            """
+            pending = [i for i in pending_items(exclude)
+                       if i.ident not in tried]
+            if not pending:
+                return None
+            # only the recovery sweeps jump to a partially completed
+            # module - the first pass always walks the course in order
+            if partial_chapters and sweep >= 1:
+                for i in pending:
+                    if chapter_key(i.chapter) in partial_chapters:
+                        return i
+            return pending[0]
+
         def next_pending_after(ident: str) -> LessonItem | None:
+            """Next pending item strictly after `ident` (platform order)."""
             remaining = pending_items()
             if not remaining:
                 return None
@@ -341,267 +396,492 @@ class CourseWorkflow:
                     return later[0]
             return remaining[0]
 
-        gate_visits: dict = {}
-        surv_visits: dict = {}
-        lesson_visits: dict = {}
-        for _ in range(240):
-            if stop_event is not None and stop_event.is_set():
-                break
-            if self.items and completed_count() == len(self.items):
-                break
-
-            # classify the current page in one round-trip and act on it
-            try:
-                st = await driver.page.evaluate(
-                    "() => (typeof window !== 'undefined') ? null : null")
-            except Exception:
-                st = None
-            from .thinkific import PAGE_STATE_JS
-            try:
-                st = await driver.page.evaluate(PAGE_STATE_JS)
-            except Exception:
-                st = None
-
-            if st and st.get("certificate_cta"):
-                # left panel offers GET YOUR CERTIFICATE: if curriculum
-                # items are still pending (the final survey), do them
-                # first - the CTA only opens the record at 100%;
-                # otherwise stop and let the certificate stage handle it
-                nxt = next_pending_after("")
-                if nxt is None:
-                    self.db.log("GET YOUR CERTIFICATE visible in panel",
-                                session_id=self.session.get("session_id"))
-                    break
-                self.db.log(f"CTA visible but '{nxt.ident}' pending - "
-                             "finishing remaining items first",
-                             session_id=self.session.get("session_id"))
-                await driver.goto(nxt.url)
-                continue
-            if st and st.get("course_done") and st.get("has_continue"):
-                # final "Congratulations! ... Complete & Continue" screen:
-                # press it once, then the final survey "Let's hear from you" appears.
-                # Wait for the survey to load and complete it before continuing.
-                self.db.log("Course completion screen: pressing Complete & Continue",
-                            session_id=self.session.get("session_id"))
-                await driver.advance()
-                # Wait for the final survey to appear (Ember transition may not change URL)
-                for _ in range(10):
-                    await asyncio.sleep(0.5)
-                    st2 = await driver.page.evaluate(PAGE_STATE_JS)
-                    if st2 and (st2.get("has_radio") or st2.get("has_textarea")
-                                or st2.get("has_input") or st2.get("selects")):
-                        # Survey loaded - let the next iteration handle it
-                        break
-                continue
-            if st and st.get("completed") and st.get("has_continue"):
-                # any completion screen (survey/quiz/lesson): press
-                # CONTINUE immediately and move on
-                await driver.advance()
-                continue
-            if st and st.get("gated"):
-                nxt = next_pending_after("")
-                if nxt is None:
-                    break
-                if (driver.page.url or "").rstrip("/") == nxt.url.rstrip("/"):
-                    # standing on the gated item: try to clear it once
-                    # (dismiss the modal / complete it) instead of
-                    # reloading the same page every second
-                    try:
-                        gout = await driver.complete_item(nxt,
-                                                         self.participant)
-                        self.item_results[nxt.ident] = gout
-                        self._log_item(nxt.ident, nxt.kind, gout)
-                    except Exception as exc:
-                        self.item_results[nxt.ident] = Outcome(
-                            False, f"{type(exc).__name__}: {exc}")
-                    await driver.wait_content(timeout=3500)
-                    continue
-                await driver.goto(nxt.url)
-                await driver.wait_content(timeout=8000)
-                continue
-
+        def current_item():
             url = driver.page.url or ""
             item = self._item_for_url(url)
             if item is None:
                 _, parsed_ident = parse_kind(url)
                 item = next((i for i in self.items
                              if i.ident == parsed_ident), None)
-            if item is None:
-                # Recovery for the player root, an expired session, or a
-                # half-finished Ember transition. Never synthesize an
-                # "unknown" lesson from sign-in/completion URLs.
-                nxt = next_pending_after("")
-                if nxt is None:
-                    break
-                try:
-                    await driver.goto(nxt.url)
-                    await driver.wait_content(timeout=3500)
-                except Exception as exc:
-                    return StageResult("complete_lessons", "failed",
-                                       f"navigation recovery: {exc}")
-                continue
+            return item
 
-            ident = item.ident
-            prev = self.item_results.get(ident)
-            if prev is not None:
-                # already handled this run: advance or move past it, never
-                # rework it - that is what caused loops back to lesson one
-                if prev.ok:
-                    advanced = await driver.advance()
-                    if not advanced:
-                        nxt = next_pending_after(ident)
+        async def page_state():
+            try:
+                return await driver.page.evaluate(PAGE_STATE_JS)
+            except Exception:
+                return None
+
+        async def goto_item(item):
+            await driver.goto(item.url)
+            await driver.wait_content(timeout=8000)
+
+        # not standing on an item yet (fresh login): jump straight to
+        # the first incomplete item - no detour through the player root
+        if parse_kind(driver.page.url or "")[0] is None:
+            nxt0 = next_target()
+            await driver.goto(nxt0.url if nxt0 is not None else PLAYER)
+            await asyncio.sleep(300 / 1000)
+
+        async def check_partial_modules():
+            """Check for partially complete modules and force-reopen ONLY the
+            incomplete items. Returns True if partial modules were found and items re-opened."""
+            try:
+                mods = await driver.incomplete_modules()
+            except Exception:
+                mods = []
+            if not mods:
+                return False
+            self.db.log(
+                f"all {len(self.items)} items marked done but "
+                f"{len(mods)} module(s) still report partial progress - "
+                f"re-opening incomplete items only", session_id=sid)
+            for m in mods:
+                # Use the items array with completed status - only re-open items
+                # where platform says completed=false
+                for item_info in m.get("items", []):
+                    ident = item_info.get("ident")
+                    completed = item_info.get("completed", False)
+                    if not ident or completed:
+                        continue
+                    for i in self.items:
+                        if i.ident != ident:
+                            continue
+                        self.item_results.pop(i.ident, None)
+                        i.platform_completed = False
+                        force_reopen.add(i.ident)
+                        self.db.log(
+                            f"  re-opening {i.ident} [{i.kind}] in partially "
+                            f"complete module '{m.get('title')}' "
+                            f"({m.get('done')}/{m.get('total')}) - platform says incomplete",
+                            session_id=sid)
+            partial_chapters.discard("")
+            return True
+
+        while sweep < MAX_SWEEPS:
+            tried = set()
+            attempts = {}
+            stalls = 0
+            done_presses = 0
+            finished = False
+            cta_handled_for = None  # Track which pending item we already navigated for
+
+            for _ in range(400):
+                if stop_event is not None and stop_event.is_set():
+                    finished = True
+                    break
+
+                st = await page_state()
+                
+                # If the certificate CTA is active, the course IS 100% complete.
+                # The CTA ("Get your certificate" / "Visit completion page")
+                # appears ONLY when progress == 100% and all modules are full.
+                # Skip ALL partial-module hunting and go straight to certificate.
+                if st and st.get("certificate_cta"):
+                    self.db.log("GET YOUR CERTIFICATE visible - proceeding "
+                                "directly to certificate (course 100%)", session_id=sid)
+                    finished = True
+                    break
+                 
+                # Check for partial modules BEFORE any early exit.
+                # If modules are partial, we MUST re-open their items first.
+                # ONLY run this when CTA is NOT active (below 100%).
+                if self.items and completed_count() == len(self.items):
+                    if await check_partial_modules():
+                        # Items re-opened - continue the loop to process them
+                        continue
+                    # No partial modules - truly complete
+                    finished = True
+                    break
+
+                item = current_item()
+
+                # ---------------------------------------------------------
+                # end-of-course screen: press Complete & Continue, then
+                # the final survey "Let's hear from you" appears
+                # ---------------------------------------------------------
+                if st and st.get("course_done") and st.get("has_continue"):
+                    done_presses += 1
+                    if done_presses <= 2:
+                        self.db.log("Course completion screen: pressing "
+                                    "Complete & Continue", session_id=sid)
+                        await driver.advance()
+                        for _ in range(12):
+                            await asyncio.sleep(250 / 1000)
+                            st2 = await page_state()
+                            if st2 and (st2.get("has_radio")
+                                        or st2.get("has_textarea")
+                                        or st2.get("has_input")
+                                        or st2.get("selects")
+                                        or st2.get("course_done")):
+                                break
+                        continue
+                    # the button stopped advancing - go straight to the
+                    # pending survey instead of spinning on the banner
+                    surv = next((i for i in pending_items()
+                                 if i.kind == "survey"), None)
+                    if surv is not None:
+                        self.db.log("End-of-course banner did not advance - "
+                                    f"opening survey {surv.ident} directly",
+                                    session_id=sid)
+                        await goto_item(surv)
+                        continue
+                    break
+
+                # ---------------------------------------------------------
+                # a completed page with a CONTINUE button: verify the
+                # platform really marked the item done, record it, then
+                # advance exactly one step
+                # ---------------------------------------------------------
+                if st and st.get("completed") and st.get("has_continue"):
+                    if item is not None and item.ident not in tried:
+                        done = False
+                        try:
+                            done = await driver.is_completed()
+                        except Exception:
+                            done = False
+                        if done:
+                            self.item_results[item.ident] = Outcome(
+                                True, "completed on platform")
+                            self._log_item(item.ident, item.kind,
+                                           self.item_results[item.ident])
+                            tried.add(item.ident)
+                            force_reopen.discard(item.ident)
+                        else:
+                            # the banner lied - treat as an unfinished
+                            # item and finish it properly below
+                            await driver.advance()
+                            continue
+                    else:
+                        # no item to record here: move on to the next
+                        # pending one instead of spinning on the banner
+                        nxt = next_target()
                         if nxt is None:
                             break
-                        await driver.goto(nxt.url)
-                        await driver.wait_content(timeout=8000)
-                else:
-                    nxt = next_pending_after(ident)
-                    if nxt is None:
-                        break
-                    await driver.goto(nxt.url)
-                    await driver.wait_content(timeout=8000)
-                continue
-
-            # the platform remembers completed items across requeues:
-            # recognize them and move on instead of redoing them
-            try:
-                if await driver.is_completed():
-                    self.item_results[ident] = Outcome(
-                        True, "already complete on platform")
-                    self.db.log(f"item {ident} [{item.kind}]: "
-                                f"already complete on platform",
-                                session_id=self.session.get("session_id"))
+                        if (driver.page.url or "").rstrip("/") == nxt.url.rstrip("/"):
+                            await driver.advance()
+                        else:
+                            await goto_item(nxt)
+                        continue
                     advanced = await driver.advance()
                     if not advanced:
-                        nxt = next_pending_after(ident)
-                        if nxt is not None:
-                            await driver.goto(nxt.url)
-                            await driver.wait_content(timeout=8000)
+                        nxt = next_target(item.ident if item else "")
+                        if nxt is None:
+                            break
+                        await goto_item(nxt)
                     continue
-            except Exception:
-                pass
 
-            t0 = time.monotonic()
-            try:
-                out = await driver.complete_item(item, self.participant)
-            except Exception as exc:
-                out = Outcome(False, f"{type(exc).__name__}: {exc}")
-            ms = int((time.monotonic() - t0) * 1000)
-            # RECOVERY PATH: a lesson whose video never reports metadata
-            # gets a forced recovery (reload + play/seek + mark-complete)
-            if out is not None and not out.ok and item.kind == "lesson":
-                lesson_visits[ident] = lesson_visits.get(ident, 0) + 1
-                if lesson_visits[ident] >= 1:
-                    self.db.log(
-                        f"RECOVERY: forcing lesson {ident}",
-                        session_id=self.session.get("session_id"))
-                    rout = await driver.force_lesson(item)
-                    if rout.ok:
-                        # VERIFY the item is actually complete on the platform
-                        if await driver.is_completed():
-                            out = rout
-                            ms = int((time.monotonic() - t0) * 1000)
-                        else:
-                            self.db.log(
-                                f"RECOVERY force_lesson reported ok but item {ident} not complete on platform",
-                                session_id=self.session.get("session_id"))
-                            out = Outcome(False, "recovery reported ok but platform not complete")
-                    elif "browser context closed" in rout.detail.lower() or "context closed" in rout.detail.lower() or "target page, context or browser has been closed" in rout.detail.lower():
-                        # browser context died during recovery; signal engine to requeue with fresh browser
-                        raise _BrowserLost(f"browser context closed during lesson recovery: {rout.detail}")
-                if lesson_visits[ident] >= 3 and not out.ok:
-                    # permanent escape: a video that never recovers must
-                    # not trap the chain behind the gate forever
-                    self.db.log(
-                        f"item {ident} [{item.kind}]: video unrecoverable"
-                        f" after 3 tries - moving on",
-                        session_id=self.session.get("session_id"))
-                    self.item_results[ident] = Outcome(
-                        True, "video unrecoverable; moved on")
-                    out = self.item_results[ident]
-            # RECOVERY PATH: a survey that stalls twice gets walked to
-            # the end (answer or skip every question) so the gated
-            # modules downstream open instead of the chain ping-ponging
-            if out is not None and not out.ok and item.kind == "survey":
-                surv_visits[ident] = surv_visits.get(ident, 0) + 1
-                if surv_visits[ident] >= 2:
-                    self.db.log(
-                        f"RECOVERY: walking survey {ident} to the end",
-                        session_id=self.session.get("session_id"))
-                    rout = await driver.force_survey(item, self.participant)
-                    if rout.ok:
-                        # VERIFY the survey is actually complete on the platform
-                        if await driver.is_completed():
-                            out = rout
-                            ms = int((time.monotonic() - t0) * 1000)
-                        else:
-                            self.db.log(
-                                f"RECOVERY force_survey reported ok but item {ident} not complete on platform",
-                                session_id=self.session.get("session_id"))
-                            out = Outcome(False, "recovery reported ok but platform not complete")
-                    elif "browser context closed" in rout.detail.lower() or "context closed" in rout.detail.lower() or "target page, context or browser has been closed" in rout.detail.lower():
-                        # browser context died during recovery; signal engine to requeue with fresh browser
-                        raise _BrowserLost(f"browser context closed during survey recovery: {rout.detail}")
-            # gated items: complete the prerequisite item FIRST, then
-            # come back - never record a gate as a plain failure
-            if out is not None and not out.ok and (out.data or {}).get("gated"):
-                gate_visits[ident] = gate_visits.get(ident, 0) + 1
-                if gate_visits[ident] > 3:
-                    self.item_results[ident] = Outcome(
-                        True, "prerequisite gate persisted; skipped")
-                    self.db.log(
-                        f"item {ident} [{item.kind}]: gate persisted after "
-                        f"{gate_visits[ident]} tries - skipping",
-                        session_id=self.session.get("session_id"))
-                    nxt = next_pending_after(ident)
+                # ---------------------------------------------------------
+                # prerequisite gate: complete the earlier item first
+                # ---------------------------------------------------------
+                if st and st.get("gated"):
+                    nxt = next_target()
                     if nxt is None:
                         break
-                    await driver.goto(nxt.url)
-                    await driver.wait_content(timeout=8000)
+                    if (driver.page.url or "").rstrip("/") == nxt.url.rstrip("/"):
+                        try:
+                            gout = await driver.complete_item(
+                                nxt, self.participant)
+                            self.item_results[nxt.ident] = gout
+                            self._log_item(nxt.ident, nxt.kind, gout)
+                            tried.add(nxt.ident)
+                            if gout.ok:
+                                force_reopen.discard(nxt.ident)
+                        except Exception as exc:
+                            self.item_results[nxt.ident] = Outcome(
+                                False, f"{type(exc).__name__}: {exc}")
+                        await driver.wait_content(timeout=3500)
+                        continue
+                    await goto_item(nxt)
                     continue
-                self.db.log(f"item {ident} [{item.kind}]: prerequisite "
-                            f"gate - completing the earlier item first",
-                            session_id=self.session.get("session_id"))
-                pre = next_pending_after("")
-                if pre is not None:
-                    await driver.goto(pre.url)
-                    await driver.wait_content(timeout=8000)
-                continue
-            self.item_results[ident] = out
-            self._log_item(ident, item.kind, out)
-            self.db.log(f"timing item {ident} [{item.kind}]: {ms}ms",
-                        session_id=self.session.get("session_id"))
 
-            if not out.ok:
-                attempts[ident] = attempts.get(ident, 0) + 1
-                stalls += 1
-                if attempts[ident] >= 2:
-                    # give up on this item and walk on; gated items fail
-                    # fast, so the chain still sweeps the course
-                    nxt = next_pending_after(ident)
-                    if nxt is None or stalls >= 8:
+                # ---------------------------------------------------------
+                # not on a known item: recovery navigation
+                # ---------------------------------------------------------
+                if item is None:
+                    nxt = next_target()
+                    if nxt is None:
                         break
-                    await driver.goto(nxt.url)
-                    await driver.wait_content(timeout=8000)
+                    try:
+                        await goto_item(nxt)
+                    except Exception as exc:
+                        return StageResult("complete_lessons", "failed",
+                                           f"navigation recovery: {exc}")
                     continue
 
-            stalls = 0
-            if self.items and completed_count() == len(self.items):
+                ident = item.ident
+                prev = self.item_results.get(ident)
+
+                if prev is not None and prev.ok:
+                    # already handled this run: advance one step, never
+                    # re-open it (that is what caused loops to lesson one)
+                    tried.add(ident)
+                    advanced = await driver.advance()
+                    if not advanced:
+                        nxt = next_target(ident)
+                        if nxt is None:
+                            break
+                        await goto_item(nxt)
+                    continue
+
+                if ident in tried:
+                    # attempted and still failing this sweep - move on to
+                    # the next untried item; it stays PENDING and will be
+                    # retried in the recovery sweep
+                    nxt = next_target()
+                    if nxt is None:
+                        break
+                    await goto_item(nxt)
+                    continue
+
+                # the platform remembers completed items across requeues:
+                # recognize them and move on instead of redoing them
+                try:
+                    if await driver.is_completed():
+                        self.item_results[ident] = Outcome(
+                            True, "already complete on platform")
+                        self._log_item(ident, item.kind,
+                                       self.item_results[ident])
+                        tried.add(ident)
+                        force_reopen.discard(ident)
+                        advanced = await driver.advance()
+                        if not advanced:
+                            nxt = next_target(ident)
+                            if nxt is not None:
+                                await goto_item(nxt)
+                        continue
+                except Exception:
+                    pass
+
+                t0 = time.monotonic()
+                try:
+                    out = await driver.complete_item(item, self.participant)
+                except Exception as exc:
+                    out = Outcome(False, f"{type(exc).__name__}: {exc}")
+                ms = int((time.monotonic() - t0) * 1000)
+
+                # ---------------------------------------------------------
+                # RECOVERY PATH: a lesson whose video never reports
+                # metadata gets a forced recovery (reload + play/seek +
+                # mark-complete) and is VERIFIED against the platform
+                # ---------------------------------------------------------
+                if out is not None and not out.ok and item.kind == "lesson":
+                    lesson_visits[ident] = lesson_visits.get(ident, 0) + 1
+                    if lesson_visits[ident] >= 1:
+                        self.db.log(f"RECOVERY: forcing lesson {ident}",
+                                    session_id=sid)
+                        rout = await driver.force_lesson(item)
+                        if rout.ok:
+                            if await driver.is_completed():
+                                out = rout
+                                ms = int((time.monotonic() - t0) * 1000)
+                            else:
+                                self.db.log(
+                                    f"RECOVERY force_lesson reported ok but "
+                                    f"item {ident} not complete on platform",
+                                    session_id=sid)
+                                out = Outcome(False, "recovery reported ok "
+                                                 "but platform not complete")
+                        elif any(k in rout.detail.lower() for k in (
+                                "browser context closed", "context closed",
+                                "target page, context or browser has been "
+                                "closed")):
+                            raise _BrowserLost(
+                                f"browser context closed during lesson "
+                                f"recovery: {rout.detail}")
+
+                # ---------------------------------------------------------
+                # RECOVERY PATH: a survey that stalls gets walked to the
+                # end (answer or skip every question) so the gated
+                # modules downstream open
+                # ---------------------------------------------------------
+                if out is not None and not out.ok and item.kind == "survey":
+                    surv_visits[ident] = surv_visits.get(ident, 0) + 1
+                    if surv_visits[ident] >= 1:
+                        self.db.log(
+                            f"RECOVERY: walking survey {ident} to the end",
+                            session_id=sid)
+                        rout = await driver.force_survey(item, self.participant)
+                        if rout.ok:
+                            if await driver.is_completed():
+                                out = rout
+                                ms = int((time.monotonic() - t0) * 1000)
+                            else:
+                                self.db.log(
+                                    f"RECOVERY force_survey reported ok but "
+                                    f"item {ident} not complete on platform",
+                                    session_id=sid)
+                                out = Outcome(False, "recovery reported ok "
+                                                 "but platform not complete")
+                        elif any(k in rout.detail.lower() for k in (
+                                "browser context closed", "context closed",
+                                "target page, context or browser has been "
+                                "closed")):
+                            raise _BrowserLost(
+                                f"browser context closed during survey "
+                                f"recovery: {rout.detail}")
+
+                # gated items: complete the prerequisite item FIRST, then
+                # come back - never record a gate as a plain success
+                if out is not None and not out.ok and (out.data or {}).get("gated"):
+                    gate_visits[ident] = gate_visits.get(ident, 0) + 1
+                    self.db.log(
+                        f"item {ident} [{item.kind}]: prerequisite gate "
+                        f"(visit {gate_visits[ident]}) - completing the "
+                        f"earlier item first", session_id=sid)
+                    pre = next_target()
+                    if pre is not None and pre.ident != ident:
+                        await goto_item(pre)
+                        continue
+                    # the gate is on the very first pending item: try to
+                    # clear the modal in place
+                    await driver.wait_content(timeout=3500)
+                    continue
+
+                self.item_results[ident] = out
+                self._log_item(ident, item.kind, out)
+                self.db.log(f"timing item {ident} [{item.kind}]: {ms}ms",
+                            session_id=sid)
+
+                if not out.ok:
+                    attempts[ident] = attempts.get(ident, 0) + 1
+                    stalls += 1
+                    if attempts[ident] < MAX_ITEM_ATTEMPTS:
+                        # stay on the item and retry it - the chain is
+                        # progressive, we do NOT walk past unfinished work
+                        self.db.log(
+                            f"item {ident} [{item.kind}] not complete "
+                            f"(attempt {attempts[ident]}/{MAX_ITEM_ATTEMPTS}) "
+                            f"- retrying in place", session_id=sid)
+                        await driver.wait_content(timeout=2000)
+                        continue
+                    # out of attempts for this sweep: park it (it stays
+                    # PENDING) and let the recovery sweep take it again
+                    self.db.log(
+                        f"item {ident} [{item.kind}] still incomplete after "
+                        f"{attempts[ident]} attempts - parked for the "
+                        f"recovery sweep", session_id=sid)
+                    tried.add(ident)
+                    nxt = next_target()
+                    if nxt is None:
+                        break
+                    await goto_item(nxt)
+                    continue
+
+                stalls = 0
+                tried.add(ident)
+                force_reopen.discard(ident)
+                if self.items and completed_count() == len(self.items):
+                    break
+                if not (out.data or {}).get("advanced"):
+                    advanced = await driver.advance()
+                    if not advanced:
+                        nxt = next_target(ident)
+                        if nxt is not None:
+                            await goto_item(nxt)
+
+            if finished or not self.items:
                 break
-            if not out.data.get("advanced"):
-                advanced = await driver.advance()
-                if not advanced:
-                    nxt = next_pending_after(ident)
-                    if nxt is not None:
-                        await driver.goto(nxt.url)
-                        await driver.wait_content(timeout=8000)
+            if completed_count() == len(self.items):
+                # every item looks done - but the platform may still
+                # report a PARTIALLY complete module ("3/5"). When it
+                # does, the items of that module are re-opened and
+                # finished through the normal path.
+                # ONLY run this when CTA is NOT active - CTA means 100% done.
+                st = await page_state()
+                if st and st.get("certificate_cta"):
+                    self.db.log("Certificate CTA active - skipping partial "
+                                "module sweep and proceeding to certificate",
+                                session_id=sid)
+                    break
+                try:
+                    mods = await driver.incomplete_modules()
+                except Exception:
+                    mods = []
+                if not mods:
+                    break
+                self.db.log(
+                    f"all {len(self.items)} items marked done but "
+                    f"{len(mods)} module(s) still report partial progress - "
+                    f"re-opening those modules", session_id=sid)
+                for m in mods:
+                    # use the exact idents from the platform's module data
+                    for ident in m.get("idents", []):
+                        for i in self.items:
+                            if i.ident != ident:
+                                continue
+                            self.item_results.pop(i.ident, None)
+                            i.platform_completed = False
+                            force_reopen.add(i.ident)
+                            self.db.log(
+                                f"  re-opening {i.ident} [{i.kind}] in partially "
+                                f"complete module '{m.get('title')}' "
+                                f"({m.get('done')}/{m.get('total')})",
+                                session_id=sid)
+                partial_chapters.discard("")
+                # items were re-opened - go back to the top of the main loop
+                # and process them normally. Do NOT fall through to recovery.
+                continue
+
+            # -----------------------------------------------------------------
+            # RECOVERY SWEEP: re-harvest the curriculum (fresh platform state)
+            # and re-take EVERY missing item through the normal path
+            # -----------------------------------------------------------------
+            sweep += 1
+            if sweep >= MAX_SWEEPS:
+                break
+            missing = pending_items()
+            self.db.log(
+                f"RECOVERY SWEEP {sweep}: {len(missing)} item(s) still "
+                f"incomplete - re-harvesting the curriculum and re-taking "
+                f"them in order", session_id=sid)
+            for i in missing:
+                self.db.log(f"  missing: {i.ident} [{i.kind}] "
+                            f"{str(i.title or '')[:60]}", session_id=sid)
+            try:
+                await driver.goto(PLAYER)
+                await driver.wait_content(timeout=10000)
+                fresh = await driver.harvest()
+                if fresh:
+                    # keep the completion flags we already know about:
+                    # a fresh harvest can drop them and then every item
+                    # would look pending again
+                    old = {i.ident: i for i in self.items}
+                    for fi in fresh:
+                        oi = old.get(fi.ident)
+                        if oi is not None and getattr(
+                                oi, "platform_completed", False):
+                            fi.platform_completed = True
+                        if fi.ident in force_reopen:
+                            fi.platform_completed = False
+                    self.items = fresh
+                    self.db.log(f"RECOVERY SWEEP {sweep}: re-harvested "
+                                f"{len(self.items)} items", session_id=sid)
+            except Exception as exc:
+                self.db.log(f"RECOVERY SWEEP {sweep}: re-harvest failed "
+                            f"({exc}) - retrying with the cached curriculum",
+                            session_id=sid)
+            # drop the failed results so the items are retried, but keep
+            # the successes (they are platform verified)
+            for i in list(self.item_results.keys()):
+                res = self.item_results.get(i)
+                if res is not None and not res.ok:
+                    self.item_results.pop(i, None)
+            nxt = next_target()
+            if nxt is not None:
+                await goto_item(nxt)
 
         done = completed_count()
         ok = done == len(self.items) and bool(self.items)
+        detail = f"{done}/{len(self.items)} items in sequential chain mode"
+        if not ok:
+            missing = pending_items()
+            detail += (" - still missing: "
+                       + ", ".join(f"{i.ident}[{i.kind}]" for i in missing[:12]))
         return StageResult(
-            "complete_lessons", "ok" if ok else "failed",
-            f"{done}/{len(self.items)} items in sequential chain mode",
-            observations={"completed": done, "total": len(self.items)})
+            "complete_lessons", "ok" if ok else "failed", detail,
+            observations={"completed": done, "total": len(self.items),
+                          "missing": [i.ident for i in pending_items()]})
+
 
     def _item_for_url(self, url: str):
         for item in self.items:
@@ -609,6 +889,21 @@ class CourseWorkflow:
                         (item.url or "").rstrip("/")):
                 return item
         return None
+
+    def _item_verified(self, item) -> bool:
+        """True when the PLATFORM confirmed this item is complete.
+
+        The old counter only looked at ``item_results`` - items that the
+        platform already had marked complete (harvested with
+        ``platform_completed``) were never in there, which is why the
+        reports said "0/10 quizzes completed" on a 66/66 course.
+        """
+        res = self.item_results.get(item.ident)
+        if res is not None and res.ok:
+            return True
+        if getattr(item, "platform_completed", False):
+            return True
+        return False
 
     def _log_item(self, ident: str, kind: str, out) -> None:
         self.db.log(f"item {ident} [{kind}]: "
@@ -704,39 +999,36 @@ class CourseWorkflow:
         quizzes = [i for i in self.items if i.kind == "quiz"]
         if not quizzes:
             return StageResult("assessments", "skipped", "no quizzes in course")
-        done = [q for q in quizzes
-                if (self.item_results.get(q.ident) or Outcome(False)).ok]
+        done = [q for q in quizzes if self._item_verified(q)]
+        missing = [q.ident for q in quizzes if not self._item_verified(q)]
+        detail = f"{len(done)}/{len(quizzes)} quizzes completed"
+        if missing:
+            detail += " - missing: " + ", ".join(missing[:8])
         return StageResult(
             "assessments", "ok" if len(done) == len(quizzes) else "failed",
-            f"{len(done)}/{len(quizzes)} quizzes completed")
+            detail, observations={"completed": len(done),
+                                  "total": len(quizzes),
+                                  "missing": missing})
 
     async def stage_surveys(self) -> StageResult:
         surveys = [i for i in self.items if i.kind == "survey"]
         if not surveys:
             return StageResult("surveys", "skipped", "no surveys in course")
-        # Verify surveys actually completed by checking page state
         done = []
+        missing = []
         for s in surveys:
-            res = self.item_results.get(s.ident) or Outcome(False)
-            if res.ok:
-                # Additional verification: if this is the final survey, 
-                # check page state to ensure it's truly done
-                if "hear from you" in (s.title or "").lower() or "hear-from-you" in (s.url or ""):
-                    # Check if the survey is actually completed by looking at page
-                    try:
-                        st = await self.driver.page.evaluate(PAGE_STATE_JS)
-                        if st and st.get("completed"):
-                            done.append(s)
-                        else:
-                            # Not actually complete, mark as failed
-                            self.item_results[s.ident] = Outcome(False, "survey not actually complete; only partial")
-                    except Exception:
-                        done.append(s)  # Assume ok if check fails
-                else:
-                    done.append(s)
+            if self._item_verified(s):
+                done.append(s)
+            else:
+                missing.append(s.ident)
+        detail = f"{len(done)}/{len(surveys)} surveys completed"
+        if missing:
+            detail += " - missing: " + ", ".join(missing[:8])
         return StageResult(
             "surveys", "ok" if len(done) == len(surveys) else "failed",
-            f"{len(done)}/{len(surveys)} surveys completed")
+            detail, observations={"completed": len(done),
+                                  "total": len(surveys),
+                                  "missing": missing})
 
     async def stage_certificate(self) -> StageResult:
         out = await self.driver.capture_certificate((self.participant or {}).get("full_name") or "")
@@ -836,15 +1128,61 @@ class CourseWorkflow:
                              self.stage_complete_lessons, stop_event)
             await self._stage("assessments", self.stage_assessments)
             await self._stage("surveys", self.stage_surveys)
-            await self._stage("certificate", self.stage_certificate)
-            await self._stage("finalize", self.stage_finalize)
+
+            # GUARD: refuse to enter certificate stage unless the platform
+            # reports 100% completion OR the certificate CTA is active.
+            # The CTA ("Get your certificate" / "Visit completion page")
+            # appears ONLY when progress == 100% and all modules are full.
+            # If CTA is active, bypass the module check entirely.
+            try:
+                st = await self.driver.page.evaluate(PAGE_STATE_JS)
+                cta_active = st and st.get("certificate_cta")
+                if not cta_active:
+                    mods = await self.driver.incomplete_modules()
+                    if mods:
+                        self.db.log(
+                            f"course incomplete - {len(mods)} module(s) still partial: "
+                            + ", ".join(f"{m.get('title')} ({m.get('done')}/{m.get('total')})"
+                                        for m in mods),
+                            session_id=sid)
+                        # force a recovery sweep to finish the partial modules
+                        self.trace.append(StageResult(
+                            "certificate", "failed",
+                            f"course not 100% complete: {len(mods)} partial module(s)",
+                            observations={"partial_modules": [
+                                {"title": m.get("title"), "done": m.get("done"),
+                                 "total": m.get("total")} for m in mods]}))
+                        return self.trace_dicts()
+                else:
+                    self.db.log("Certificate CTA active - bypassing module "
+                                "completion check", session_id=sid)
+            except Exception as exc:
+                self.db.log(f"course completion check failed: {exc}",
+                            session_id=sid)
+
+            cert_result = await self._stage("certificate", self.stage_certificate)
+            if cert_result.status == "ok":
+                await self._stage("finalize", self.stage_finalize)
+            else:
+                # Certificate failed - DO NOT close the browser.
+                # Leave it open so the failure can be inspected.
+                self.db.log("Certificate stage failed - browser left open "
+                            "for inspection. NOT calling browser.stop()",
+                            session_id=sid)
         finally:
             for worker in self._workers:
                 await worker.close()
             self._workers = []
-            if owns_browser:
+            # Only stop the browser if we own it AND the certificate succeeded.
+            # If certificate failed, leave browser open for debugging.
+            cert_ok = any(t.name == "certificate" and t.status == "ok" 
+                          for t in self.trace)
+            if owns_browser and cert_ok:
                 await self.browser.stop()
                 self.browser = None
+            elif owns_browser:
+                self.db.log("Browser NOT stopped (certificate failed) - "
+                            "inspect manually", session_id=sid)
             else:
                 await self._reset_page()
         return self.trace_dicts()

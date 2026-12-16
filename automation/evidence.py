@@ -62,7 +62,7 @@ class EvidenceManager:
                          image_bytes: bytes, width: int | None = None,
                          height: int | None = None,
                          stage_details: dict | None = None) -> dict:
-        """Persist one certificate image (PNG or PDF) + JSON metadata."""
+        """Persist one certificate image (PNG or PDF) + JSON metadata to Google Drive only."""
         session_id = session["session_id"]
         batch_id = session.get("batch_id", "")
         when = datetime.now()
@@ -75,9 +75,25 @@ class EvidenceManager:
 
         safe_name = (participant or {}).get("full_name", session_id)
         safe_name = "".join(c if c.isalnum() else "_" for c in safe_name)
-        stem = f"{batch_id}_{session_id.split('-')[-1]}_{safe_name}"
-        folder = os.path.join(CERT_ROOT, year, week, "certificates")
-        image_path = unique_filename(stem, ext, folder)
+        # Certificate naming: certificate_id + name (no batch prefix, no hyphens)
+        cert_id = digest[:12]  # Use first 12 chars of SHA256 as certificate ID
+        stem = f"{cert_id}_{safe_name}"
+        
+        # Save directly to Google Drive folder only
+        drive = self.drive_folder
+        if not drive or not os.path.isdir(drive):
+            # Fallback to local if no drive configured
+            folder = os.path.join(CERT_ROOT, year, week, "certificates")
+        else:
+            folder = os.path.join(drive, "cerTIFIED", "certificates", year, week)
+        os.makedirs(folder, exist_ok=True)
+        image_path = os.path.join(folder, f"{stem}{ext}")
+        # Ensure unique filename
+        n = 1
+        while os.path.exists(image_path):
+            image_path = os.path.join(folder, f"{stem}_{n}{ext}")
+            n += 1
+        
         with open(image_path, "wb") as fh:
             fh.write(image_bytes)
 
@@ -99,7 +115,11 @@ class EvidenceManager:
             "duplicate_of_existing": duplicate,
             "stage_details": stage_details or {},
         }
-        metadata_path = unique_filename(stem, ".json", folder)
+        metadata_path = os.path.join(folder, f"{stem}.json")
+        n = 1
+        while os.path.exists(metadata_path):
+            metadata_path = os.path.join(folder, f"{stem}_{n}.json")
+            n += 1
         with open(metadata_path, "w", encoding="utf-8") as fh:
             json.dump(meta, fh, indent=2)
 
@@ -119,7 +139,6 @@ class EvidenceManager:
         if not duplicate:
             self.db.insert_certificate(record)
             self.db.update_session(session_id, certificate_path=image_path)
-            self._copy_to_drive(image_path, metadata_path)
         else:
             existing = self.db.get_certificate_by_sha(digest)
             if existing and existing.get("image_path"):
@@ -157,23 +176,6 @@ class EvidenceManager:
         return path
 
     # ------------------------------------------------------------------
-    def _copy_to_drive(self, image_path: str, metadata_path: str) -> None:
-        """Copy approved files to the local Google Drive sync folder, if any."""
-        drive = self.drive_folder
-        if not drive or not os.path.isdir(drive):
-            return
-        try:
-            cert_rel = os.path.relpath(image_path, CERT_ROOT)
-            dest = os.path.join(drive, "cerTIFIED", "certificates",
-                                os.path.dirname(cert_rel))
-            os.makedirs(dest, exist_ok=True)
-            shutil.copy2(image_path, os.path.join(dest,
-                                                  os.path.basename(image_path)))
-            shutil.copy2(metadata_path, os.path.join(dest,
-                                                     os.path.basename(metadata_path)))
-        except OSError:
-            pass
-
     def _update_index(self) -> None:
         certs = self.db.list_certificates(limit=5000)
         index = {

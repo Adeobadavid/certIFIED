@@ -138,14 +138,53 @@ SURVEY_STATE_JS = """
     text: (b.innerText || '').trim().replace(/\\s+/g, ' '),
     disabled: !!b.disabled,
   }));
+  const text = (root.innerText || '').trim().replace(/\\s+/g, ' ');
+  const bodyText = ((document.body && document.body.innerText) || '')
+    .replace(/\\s+/g, ' ');
+  // PARTIAL PROGRESS: the platform prints "Question 6 of 7" (or "6/7")
+  // so we know exactly how many questions the survey really has. Without
+  // this we cannot tell a finished survey (6 answered of 6) from a
+  // half-answered one (6 of 7).
+  let question = null;
+  const sources = [
+    text,
+    ((document.querySelector('.course-player__proctor-progress') || {})
+      .innerText || ''),
+    bodyText.slice(0, 2500),
+  ];
+  for (const src of sources) {
+    if (!src) continue;
+    const qm = src.match(/question\\s*(\\d+)\\s*(?:\\/|of)\\s*(\\d+)/i);
+    if (qm) {
+      question = {done: parseInt(qm[1], 10), total: parseInt(qm[2], 10),
+                  text: qm[0]};
+      break;
+    }
+  }
+  if (!question) {
+    // generic "6/7" counter that is NOT a date/ratio
+    for (const src of [text, bodyText.slice(0, 1500)]) {
+      if (!src) continue;
+      const gm = src.match(/(?:^|\\s)(\\d{1,2})\\s*\\/\\s*(\\d{1,2})(?=\\s|$)/);
+      if (gm) {
+        const d = parseInt(gm[1], 10);
+        const tt = parseInt(gm[2], 10);
+        if (tt > 0 && d <= tt && tt <= 100) {
+          question = {done: d, total: tt, text: gm[0].trim()};
+          break;
+        }
+      }
+    }
+  }
   return {
     choices,
     selects,
     hasTextarea: !!ta,
     hasInput: !!inp,
-    text: (root.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 900),
+    text: text.slice(0, 900),
     buttons,
     hasConfirm: buttons.some(b => /confirm/i.test(b.text)),
+    question,
   };
 }
 """
@@ -162,6 +201,15 @@ PAGE_STATE_JS = """
   const label = (re) => { const b = btns.find(x => re.test(
       (x.innerText || x.textContent || '')));
     return b ? (b.innerText || b.textContent || '').trim() : ''; };
+  // Question counter is read BEFORE the return so the completion check
+  // can use it: "Question 6 of 7" means the questionnaire is unfinished.
+  const qRoot = document.querySelector('.course-player__survey')
+             || document.querySelector('.course-player__content')
+             || document.body;
+  const qText = qRoot ? ((qRoot.innerText || '').slice(0, 900)) : '';
+  const qm = qText.match(/question\\s*(\\d+)\\s*(?:\\/|of)\\s*(\\d+)/i);
+  const qDone = qm ? parseInt(qm[1], 10) : 0;
+  const qTotal = qm ? parseInt(qm[2], 10) : 0;
   return {
     url: location.href,
     kind_hint: /quizzes\\//.test(location.pathname) ? 'quiz'
@@ -179,10 +227,91 @@ PAGE_STATE_JS = """
     has_listbox: !!root.querySelector('[role="listbox"], [role="option"]'),
     has_continue: !!label(/continue|complete & continue/i),
     confirm_label: label(/confirm|submit|next|finish|skip/i),
-    completed: /survey completed|quiz completed|lesson completed|certificate of|mark\\s+incomplete|thank you for|thanks for|we appreciate|your feedback|submission received|survey submitted|survey is complete|survey has been completed|thanks!|thank you!/i.test(body),
+    // COMPLETION MUST BE PROVEN, NEVER GUESSED FROM PROSE.
+    // The old regex matched ordinary lesson copy ("your feedback",
+    // "Thank you for your patience") and instantly fake-completed the
+    // FEEDBACK and CUSTOMER SERVICE lessons. Only signals that the
+    // PLATFORM itself emitted count:
+    //   - the "Mark Incomplete" control (Thinkific shows it once done)
+    //   - a dedicated completion banner for quiz/survey
+    //   - a progress counter that reached the end
+    completed: (function () {
+      // 1) authoritative: Thinkific renders "Mark Incomplete" on a
+      //    completed lesson (button/anchor), never in the prose.
+      const marker = Array.from(document.querySelectorAll(
+          'button, a, [role="button"], [class*="complete"]'))
+        .some(e => /mark\\s+incomplete/i.test(
+            ((e.innerText || e.value || e.textContent || '') + '').trim()));
+      if (marker) return true;
+      // 2) quiz / survey completion banner (platform chrome only)
+      if (/survey completed|quiz completed|lesson completed/i.test(body)) {
+        return true;
+      }
+      if (/you (have )?completed (this|the) (survey|quiz|lesson)/i.test(body)) {
+        return true;
+      }
+      if (/submission received|survey submitted|survey is complete/i.test(body)) {
+        return true;
+      }
+      // 3) end-of-questionnaire: the "Question N of M" counter shows the
+      // CURRENT question index, NOT completion. "Question 6 of 7" means
+      // we're ON question 6 (incomplete). Only the results screen
+      // (no radios + has CONTINUE) or explicit banners prove done.
+      return false;
+    })(),
     gated: /prerequisite\\(s\\)? have not yet been completed/i.test(body),
-    certificate_cta: /get\\s*your\\s*certificate/i.test(body),
+    // the certificate CTA must be a REAL clickable control - a stray
+    // sentence in the copy must never look like "course finished"
+    certificate_cta: (function () {
+      const re = /get\\s*your\\s*certificate|visit\\s*completion\\s*page/i;
+      const els = Array.from(document.querySelectorAll(
+          'button, a, [role="button"], input[type="submit"]'));
+      return els.some(e => re.test(
+          ((e.innerText || e.value || e.textContent || '') + '').trim()));
+    })(),
     course_done: /congratulations/i.test(body) && /completed the course/i.test(body),
+    // PARTIAL PROGRESS: the platform prints counters like "3/5" next to
+    // a module or "Question 6 of 7" on a survey. A page that shows a
+    // counter whose numerator is below the denominator is NOT done,
+    // even when a generic "thank you" string is present.
+    progress_counter: (function () {
+      const el = document.querySelector('.course-player__proctor-progress');
+      const t = el ? ((el.innerText || '').trim()) : '';
+      const m = t.match(/(\\d+)\\s*(?:\\/|of)\\s*(\\d+)/i);
+      if (m) return {text: t, done: parseInt(m[1], 10),
+                      total: parseInt(m[2], 10)};
+      return null;
+    })(),
+    question_counter: qm ? {done: qDone, total: qTotal} : null,
+    // the module/lesson list exposes per-module "done/total" counters
+    module_progress: (function () {
+      const out = [];
+      let cur = null;
+      const nodes = Array.from(document.querySelectorAll(
+        '[class*="chapter-item__header"], [class*="chapter-header"], '
+        + 'a[href*="/courses/take/"]'));
+      for (const n of nodes) {
+        if (n.tagName === 'A') {
+          if (cur) {
+            cur.total += 1;
+            if (/completed/i.test(n.className)
+                || n.querySelector('[class*="completed"], [class*="check"]')) {
+              cur.done += 1;
+            }
+          }
+        } else {
+          const t = (n.innerText || n.textContent || '').trim()
+            .replace(/\\s+/g, ' ');
+          const m = t.match(/(\\d+)\\s*(?:\\/|of)\\s*(\\d+)/);
+          if (t) {
+            cur = {title: t, done: m ? parseInt(m[1], 10) : 0,
+                   total: m ? parseInt(m[2], 10) : 0};
+            out.push(cur);
+          }
+        }
+      }
+      return out;
+    })(),
   };
 }
 """
@@ -288,29 +417,52 @@ MARK_COMPLETE_JS = """
 }
 """
 
-# The "GET YOUR CERTIFICATE" control lives in the player left panel.
+# The certificate control lives in the player left panel. The platform
+# renders EITHER "GET YOUR CERTIFICATE" (direct link to the issuer
+# record) OR "VISIT COMPLETION PAGE" (a link to /completion where the
+# GET YOUR CERTIFICATE control lives). Both must be accepted.
 CERT_CTA_JS = """
 () => {
   // the CTA lives in the LEFT PANEL at the top, above the course modules;
-  // match by text OR by a certificate href on any element
+  // match by text OR by a certificate/completion href on any element
   const nodes = Array.from(document.querySelectorAll(
     'a, button, [role="button"], div, span, li, p'));
+  const CERT_RE = /get\\s*your\\s*certificate|certificate\\s+of\\s+completion/i;
+  const COMPL_RE = /visit\\s*completion\\s*page|go\\s*to\\s*completion\\s*page/i;
   for (const n of nodes) {
     const t = ((n.innerText || n.textContent || '') + '').trim();
     const href = (n.getAttribute('href') || '');
+    const low = href.toLowerCase();
     // only the CTA control itself (short label), never a paragraph that
-    // merely mentions "get your certificate"
-    if (t.length <= 40
-        && (/get\\s*your\\s*certificate/i.test(t)
-            || /certificate/i.test(href))) {
-      return {text: t, tag: n.tagName, href};
+    // merely mentions the certificate
+    if (t.length <= 40) {
+      if (CERT_RE.test(t)) {
+        return {text: t, tag: n.tagName, href, kind: 'certificate'};
+      }
+      if (COMPL_RE.test(t)) {
+        return {text: t, tag: n.tagName, href, kind: 'completion'};
+      }
+      if (/certificate/i.test(href)) {
+        return {text: t, tag: n.tagName, href, kind: 'certificate'};
+      }
+      if (/\\/completion(\\/?$|\\?)/i.test(low)) {
+        return {text: t, tag: n.tagName, href, kind: 'completion'};
+      }
     }
   }
   return null;
 }
 """
 
-# Per-module progress (title, done, total) for the manual-resume watcher.
+# Per-module progress (title, done, total) + item idents per module.
+# The chapter header carries a "3/5" counter: the platform's own view of
+# how many lessons in that module are done. A module whose counter is
+# below its total is PARTIALLY complete and must be finished.
+# IMPORTANT: the sidebar is rendered TWICE on Thinkific. The platform's
+# header counter is the ONLY authoritative source - counting DOM anchors
+# double-counts. We use the header counter for done/total, and ALSO
+# collect the item idents that belong to each module so the recovery
+# logic can re-open exactly those items.
 MODULE_PROGRESS_JS = """
 () => {
   const out = [];
@@ -321,16 +473,27 @@ MODULE_PROGRESS_JS = """
   for (const n of nodes) {
     if (n.tagName === 'A') {
       if (cur) {
-        cur.total += 1;
-        if (/completed/i.test(n.className)
-            || n.querySelector('[class*="completed"], [class*="check"]')) {
-          cur.done += 1;
+        const m = n.href.match(/(\\d+)(?:-[^\\/]+)?$/);
+        const ident = m ? m[1] : null;
+        // Deduplicate: sidebar renders twice, only add unique idents
+        if (ident && !cur.items.some(it => it.ident === ident)) {
+          cur.items.push({ident, href: n.href,
+                          completed: /completed/i.test(n.className)
+                            || !!n.querySelector('[class*="completed"], [class*="check"]')});
         }
       }
     } else {
       const t = (n.innerText || n.textContent || '').trim()
         .replace(/\\s+/g, ' ');
-      if (t) { cur = {title: t, done: 0, total: 0}; out.push(cur); }
+      if (t) {
+        // parse the platform's own "3/5" counter out of the header
+        const m = t.match(/(\\d+)\\s*(?:\\/|of)\\s*(\\d+)/);
+        cur = {title: t,
+               done: m ? parseInt(m[1], 10) : 0,
+               total: m ? parseInt(m[2], 10) : 0,
+               items: []};
+        out.push(cur);
+      }
     }
   }
   return out;
@@ -906,7 +1069,9 @@ class ThinkificDriver:
                             title=clean(entry.get("title")),
                             chapter=clean(entry.get("chapter")),
                             dom_index=int(entry.get("dom_index", -1)))
-            it.platform_completed = bool(entry.get("completed"))
+            # DO NOT set platform_completed from harvest - DOM "completed"
+            # class is unreliable (shows complete for partial modules).
+            # We verify completion ONLY via is_completed() when visiting items.
             items.append(it)
         for i, item in enumerate(items, 1):
             item.index = i
@@ -917,6 +1082,50 @@ class ThinkificDriver:
     # ------------------------------------------------------------------
     # worker helpers
     # ------------------------------------------------------------------
+    async def module_progress(self) -> list[dict]:
+        """Per-module (done, total) counters as the platform reports them.
+
+        A module whose counter is below its total is PARTIALLY complete
+        ("3/5") - it must be finished before the course can complete.
+        """
+        try:
+            return await self.page.evaluate(MODULE_PROGRESS_JS) or []
+        except Exception:
+            return []
+
+    async def incomplete_modules(self) -> list[dict]:
+        """Only the modules the platform says are still partly unfinished."""
+        out = []
+        for m in await self.module_progress():
+            try:
+                done = int(m.get("done") or 0)
+                total = int(m.get("total") or 0)
+            except Exception:
+                continue
+            if total > 0 and done < total:
+                # collect the item idents that belong to this module
+                idents = [it.get("ident") for it in m.get("items", [])
+                          if it.get("ident")]
+                # ALSO pass the full items array with completed status
+                # so the workflow can filter to only incomplete items
+                items_with_status = [{"ident": it.get("ident"),
+                                      "completed": it.get("completed", False)}
+                                     for it in m.get("items", [])
+                                     if it.get("ident")]
+                out.append({"title": m.get("title", "")[:80],
+                            "done": done, "total": total,
+                            "idents": idents,
+                            "items": items_with_status})
+        return out
+
+    async def partial_module_idents(self, module_title: str) -> list[str]:
+        """Return the item idents for a specific partial module."""
+        for m in await self.module_progress():
+            if m.get("title", "").strip() == module_title.strip():
+                return [it.get("ident") for it in m.get("items", [])
+                        if it.get("ident")]
+        return []
+
     async def fork(self) -> "ThinkificDriver":
         """Create a sibling driver on its own page (same authenticated context)."""
         page = await self.page.context.new_page()
@@ -1035,6 +1244,14 @@ class ThinkificDriver:
         document-wide mark-complete control."""
         if not await self._context_alive():
             return Outcome(False, "browser context closed; cannot recover")
+        # EARLY EXIT: if already complete on platform or course 100%
+        if getattr(item, "platform_completed", False):
+            return Outcome(True, "lesson already complete on platform")
+        st = await self.page.evaluate(PAGE_STATE_JS)
+        if st and st.get("course_done"):
+            return Outcome(True, "lesson already complete (course 100%)")
+        if "/completion" in (self.page.url or ""):
+            return Outcome(True, "lesson already complete (on completion page)")
         await self.goto(item.url)
         await asyncio.sleep(3)
         # wait up to 24s for a video element; PLAY it first (duration is
@@ -1191,6 +1408,13 @@ class ThinkificDriver:
                          and not state.get("hasInput")):
             return Outcome(False, "survey widget never rendered in recovery")
         self.log(f"Survey recovery: widget found, walking {len(state.get('choices') or [])} questions")
+        expected_total = 0
+        last_done = 0
+        walked = 0
+        qc0 = state.get("question") or {}
+        if qc0.get("total"):
+            expected_total = int(qc0.get("total") or 0)
+            last_done = int(qc0.get("done") or 0)
         for _ in range(40):
             st = await self.page.evaluate(PAGE_STATE_JS)
             if st and st.get("completed"):
@@ -1207,7 +1431,20 @@ class ThinkificDriver:
                 await self._click_continue()
                 if await self.page_completed():
                     return Outcome(True, "survey completed (recovery)")
+                # PARTIAL PROGRESS: the widget vanished before the counter
+                # reached the total -> the survey is NOT complete.
+                if expected_total and last_done < expected_total:
+                    self.log(f"Survey recovery: widget cleared at "
+                             f"{last_done}/{expected_total} - incomplete")
+                    return Outcome(False,
+                                   f"survey recovery stopped at "
+                                   f"{last_done}/{expected_total}")
                 return Outcome(True, "survey widget cleared (recovery)")
+            qc = state.get("question") or {}
+            if qc.get("total"):
+                expected_total = int(qc.get("total") or 0)
+            if qc.get("done"):
+                last_done = max(last_done, int(qc.get("done") or 0))
             if state.get("selects"):
                 await self._answer_select(frame, state["selects"])
             elif state.get("hasTextarea") or state.get("hasInput"):
@@ -1238,6 +1475,7 @@ class ThinkificDriver:
             await asyncio.sleep(300/1000)
             await self._confirm(frame, prefer_skip=True)
             await asyncio.sleep(300/1000)
+            walked += 1
             # After each question, check if survey is actually complete on platform
             if await self.page_completed():
                 return Outcome(True, "survey completed (recovery)")
@@ -1246,9 +1484,30 @@ class ThinkificDriver:
             return Outcome(True, "survey completed (recovery)")
         # If widget cleared but page says complete, accept it
         final = await self.page.evaluate(SURVEY_STATE_JS)
-        if not final or (not final.get("choices") and not final.get("hasTextarea") and not final.get("selects") and not final.get("hasInput")):
+        fq = (final or {}).get("question") or {}
+        if fq.get("total"):
+            expected_total = int(fq.get("total") or 0)
+        if fq.get("done"):
+            last_done = max(last_done, int(fq.get("done") or 0))
+        cleared = (not final or (not final.get("choices")
+                                 and not final.get("hasTextarea")
+                                 and not final.get("selects")
+                                 and not final.get("hasInput")))
+        if cleared:
+            if expected_total and last_done < expected_total:
+                self.log(f"Survey recovery: cleared at {last_done}/"
+                         f"{expected_total} - incomplete")
+                return Outcome(False,
+                               f"survey recovery stopped at "
+                               f"{last_done}/{expected_total}")
             return Outcome(True, "survey widget cleared (recovery)")
-        return Outcome(True, "survey walked (recovery)")
+        # PARTIAL PROGRESS: still showing questions but the counter says
+        # fewer than the total were answered -> not complete.
+        if expected_total and last_done < expected_total:
+            return Outcome(False,
+                           f"survey recovery incomplete "
+                           f"({last_done}/{expected_total} answered)")
+        return Outcome(True, f"survey walked ({walked} questions, recovery)")
 
     async def _click_continue(self) -> bool:
         """Press CONTINUE once, without clicking quiz NEXT by accident."""
@@ -1371,6 +1630,14 @@ class ThinkificDriver:
     # -- plain (text / pdf) --------------------------------------------
     async def _complete_plain(self, item: LessonItem,
                               passthrough: bool = False) -> Outcome:
+        # EARLY EXIT: if already complete on platform or course 100%
+        if getattr(item, "platform_completed", False):
+            return Outcome(True, "item already complete on platform")
+        st = await self.page.evaluate(PAGE_STATE_JS)
+        if st and st.get("course_done"):
+            return Outcome(True, "item already complete (course 100%)")
+        if "/completion" in (self.page.url or ""):
+            return Outcome(True, "item already complete (on completion page)")
         try:
             label = await self.page.evaluate(MARK_COMPLETE_JS) or ""
         except Exception:
@@ -1411,9 +1678,45 @@ class ThinkificDriver:
         question prompt; a wrong answer reveals the correct choice, which
         is stored for every later loop.
         """
-        picked = "none"
+        # EARLY EXIT: if the quiz is already completed on the platform,
+        # or we're on the completion page (course 100% done), don't try
+        # to render the quiz - it will timeout.
+        if getattr(item, "platform_completed", False):
+            return Outcome(True, "quiz already complete on platform")
+        st = await self.page.evaluate(PAGE_STATE_JS)
+        if st and st.get("course_done"):
+            return Outcome(True, "quiz already complete (course 100%)")
+        if "/completion" in (self.page.url or ""):
+            return Outcome(True, "quiz already complete (on completion page)")
+
+        # FAST PRE-CHECK: before the wait, see if we're already on a
+        # quiz results/completion screen (no radios, has CONTINUE or "completed").
+        # This avoids the full timeout for quizzes that are already done.
+        quick = await self.page.evaluate("""() => {
+            const root = document.querySelector('.course-player__quiz')
+                          || document.querySelector('.course-player__content')
+                          || document.body;
+            const bodyText = (document.body.innerText || '').toLowerCase();
+            return {
+                hasRadio: !!root.querySelector('[role="radio"]'),
+                hasPrompt: !!document.querySelector('.course-player__quiz__prompt'),
+                hasContinue: !!Array.from(root.querySelectorAll('button, a'))
+                    .find(b => /continue|complete & continue/i.test(b.innerText || '')),
+                completed: /quiz completed|quiz finished|results|your results/i.test(bodyText),
+                url: location.href
+            };
+        }""")
+        if quick and not quick["hasRadio"] and not quick["hasPrompt"] \
+                and (quick["hasContinue"] or quick["completed"]):
+            self.log(f"quiz {item.ident}: already on results screen, continuing")
+            await self._click_continue()
+            await asyncio.sleep(1)
+            return Outcome(True, "quiz already complete (results screen)")
+
         last_prompt = ""
         repeats = 0
+        picked = "none"
+        # 16 iterations max (matches successful checkpoint 115c122)
         for _ in range(16):
             # wait for the question to render - Ember mounts the radios
             # asynchronously after navigation; reading too early sees none.
@@ -1506,6 +1809,9 @@ class ThinkificDriver:
                     }""", target["idx"])
                     await asyncio.sleep(0.15)
 
+            # DEDUPLICATION: Ember re-render shows same prompt twice.
+            # If prompt is identical to last processed prompt, learn the
+            # already-checked choice and STILL CONFIRM (do not skip).
             repeats = repeats + 1 if prompt == last_prompt else 0
             last_prompt = prompt
             if repeats and prompt:
@@ -1524,6 +1830,7 @@ class ThinkificDriver:
             self.log(f"quiz {item.ident} Q[{q['counter']}] picked="
                      f"{picked!r} confirm={'ok' if confirmed else 'FAIL'}")
             if not confirmed:
+                # If confirm failed, break - don't retry endlessly
                 break
             await asyncio.sleep(0.2)
             if await self.page_completed():
@@ -1532,24 +1839,13 @@ class ThinkificDriver:
                                {"choice": picked})
             # CONFIRM served the next question or showed NEXT/CONTINUE
             await self._advance_quiz()
+            # NO extra sleep here - the wait_for_function at loop top
+            # handles waiting for the next question to render
+        # Tail: press CONTINUE to register completion (matches checkpoint 115c122)
         await self._click_continue()
         self.log(f"quiz {item.ident}: tail continue pressed")
         return Outcome(True, f"quiz answered ({picked})",
                        {"choice": picked})
-        try:
-            label = await self.page.evaluate(MARK_COMPLETE_JS) or ""
-        except Exception:
-            label = ""
-        if label:
-            btn = self.page.locator("button, a[role='button']").filter(
-                has_text=re.compile(re.escape(label), re.I)).first
-            try:
-                await btn.click(timeout=10000)
-            except Exception:
-                pass
-            if await self._await_completion(10000):
-                return Outcome(True, f"quiz answered + '{label}'")
-        return Outcome(False, "quiz did not complete", {"choice": picked})
 
     async def _pick_choice(self, option: str) -> str:
         """Click the radio whose letter matches `option` (A/B/C/D)."""
@@ -1655,7 +1951,7 @@ class ThinkificDriver:
                          and not state.get("hasInput")):
             # half-rendered or completion screen: wait longer for survey to load
             await self.goto(item.url)
-            await asyncio.sleep(5)  # wait longer for survey to render
+            await asyncio.sleep(2)  # reduced from 5s to 2s
             st1 = await self.page.evaluate(PAGE_STATE_JS)
             if st1 and st1.get("completed"):
                 await self._click_continue()
@@ -1667,12 +1963,21 @@ class ThinkificDriver:
                          and not state.get("hasInput")):
             return Outcome(False, "survey widget never rendered")
         # Wait a bit more for the widget to fully stabilize before answering
-        await asyncio.sleep(2)
+        await asyncio.sleep(1)  # reduced from 2s to 1s
         answered = 0
         steps: list[str] = []
         last_prompt = ""
         repeats = 0
         question_number = 0
+        # PARTIAL PROGRESS: the platform's own "Question X of Y" counter
+        # tells us how many questions the survey really has. Without it a
+        # survey answered 6 of 7 looks identical to a finished one.
+        expected_total = 0
+        last_done = 0
+        qc = state.get("question") if state else None
+        if qc and qc.get("total"):
+            expected_total = int(qc.get("total") or 0)
+            last_done = int(qc.get("done") or 0)
         # the final "Let's hear from you" survey: input-field questions
         # are SKIPPED (the survey offers a skip option) instead of being
         # filled with the stored phone number
@@ -1771,7 +2076,11 @@ class ThinkificDriver:
             answered += 1
             await asyncio.sleep(200/1000)
             if await self.page_completed():
-                return Outcome(True, f"survey answered ({answered} questions)")
+                return Outcome(True, f"survey answered ({answered} questions)",
+                               data={"answered": answered,
+                                     "required": expected_total,
+                                     "counter_done": max(last_done, answered),
+                                     "counter_total": expected_total})
             # re-acquire the LIVE widget: after an Ember re-render the
             # old frame stays detached and keeps serving the stale page
             frame, state = await self._survey_target()
@@ -1780,7 +2089,18 @@ class ThinkificDriver:
                              and not state.get("selects")
                              and not state.get("hasInput")):
                 break
-            next_prompt = state.get("text", "")
+            # refresh the expected question total whenever the platform
+            # exposes one ("Question 6 of 7")
+            qc = state.get("question") or {}
+            if qc.get("total"):
+                new_total = int(qc.get("total") or 0)
+                if new_total != expected_total:
+                    self.log(f"survey [{item.ident}] expects "
+                             f"{new_total} questions "
+                             f"(was {expected_total})")
+                    expected_total = new_total
+            if qc.get("done"):
+                last_done = max(last_done, int(qc.get("done") or 0))
             next_prompt = state.get("text", "")
             repeats = repeats + 1 if next_prompt == last_prompt else 0
             last_prompt = next_prompt
@@ -1800,34 +2120,65 @@ class ThinkificDriver:
                         except Exception:
                             pass
         if await self.page_completed():
-            return Outcome(True, f"survey answered ({answered} questions)")
-        # For final "Let's hear from you" survey: ensure all 6 questions answered
-        if final_survey and answered < 6:
-            self.log(f"Final survey only answered {answered}/6 questions, continuing...")
-            # Don't return success yet - continue trying
+            return Outcome(True, f"survey answered ({answered} questions)",
+                           data={"answered": answered,
+                                 "required": expected_total,
+                                 "counter_done": max(last_done, answered),
+                                 "counter_total": expected_total})
+        # PARTIAL PROGRESS: if the platform told us how many questions
+        # there are and we answered fewer, the survey is NOT complete.
+        required = expected_total or 0
         # The survey widget may simply vanish once finished (no explicit
         # "Mark Incomplete" marker) - treat a vanished, answered survey as
-        # complete.
+        # complete ONLY when every expected question was answered.
         final = await self.page.evaluate(SURVEY_STATE_JS)
-        if answered and (not final or (not final.get("choices")
-                                       and not final.get("hasTextarea"))):
-            if final_survey and answered < 6:
-                self.log(f"Final survey widget cleared but only {answered}/6 questions answered - not complete")
+        fq = (final or {}).get("question") or {}
+        if fq.get("total"):
+            required = int(fq.get("total") or 0)
+        if fq.get("done"):
+            last_done = max(last_done, int(fq.get("done") or 0))
+        # the platform counter is the ground truth: "Question 6 of 7"
+        # means question 7 is still unanswered
+        counter_short = bool(required) and last_done < required
+        if required and answered < required:
+            self.log(f"survey [{item.ident}] only answered {answered}/{required} "
+                     f"questions - incomplete")
+        if counter_short:
+            self.log(f"survey [{item.ident}] platform counter stopped at "
+                     f"{last_done}/{required} - incomplete")
+        widget_cleared = (not final or (not final.get("choices")
+                                        and not final.get("hasTextarea")
+                                        and not final.get("selects")
+                                        and not final.get("hasInput")))
+        if answered and widget_cleared:
+            if counter_short or (required and answered < required):
+                self.log(f"survey [{item.ident}] widget cleared but only "
+                         f"{answered}/{required} questions answered "
+                         f"(counter {last_done}/{required}) - NOT complete")
             else:
                 return Outcome(True,
                                f"survey answered ({answered} questions), "
-                               f"widget cleared")
+                               f"widget cleared",
+                               data={"answered": answered,
+                                     "required": required,
+                                     "counter_done": max(last_done, answered),
+                                     "counter_total": required})
         # questions answered but a trailing page blocked the loop:
         # press CONTINUE and re-check before declaring a stall
         if answered:
             await self._click_continue()
             if await self.page_completed():
-                if final_survey and answered < 6:
-                    self.log(f"Final survey only {answered}/6 questions after continue - not complete")
+                if counter_short or (required and answered < required):
+                    self.log(f"survey [{item.ident}] only {answered}/{required} "
+                             f"questions after continue - NOT complete")
                 else:
                     return Outcome(True,
                                    f"survey answered ({answered} questions), "
-                                   f"continued past the trailing page")
+                                   f"continued past the trailing page",
+                                   data={"answered": answered,
+                                         "required": required,
+                                         "counter_done": max(last_done, answered),
+                                         "counter_total": required})
         btns: list[str] = []
         try:
             btns = await frame.evaluate(
@@ -1892,10 +2243,14 @@ class ThinkificDriver:
     async def _confirm(self, frame=None, prefer_skip: bool = False) -> bool:
         """DOM-level confirm: find the button by label in one evaluate and
         click it in-page - no actionability waits, no per-label locator
-        round-trips. When `prefer_skip` is set, SKIP wins over CONFIRM."""
+        round-trips. When `prefer_skip` is set, SKIP wins over CONFIRM.
+
+        IMPORTANT: This should ONLY click CONFIRM/SUBMIT type buttons,
+        NOT navigation buttons like "next" or "continue". Those are
+        handled by _advance_quiz() to avoid double-advancing."""
         page = frame or self.page
         labels = (['skip question', 'skip'] if prefer_skip else []) + [
-            'confirm', 'submit', 'next', 'continue', 'save']
+            'confirm', 'submit', 'save']
         if prefer_skip:
             labels += ['skip question', 'skip']
         for attempt in range(2):
@@ -2051,11 +2406,15 @@ class ThinkificDriver:
             if st and st.get("course_done") and st.get("has_continue"):
                 self.log("Congratulations page: pressing COMPLETE & CONTINUE")
                 await self._click_continue()
-                for _ in range(12):
-                    await asyncio.sleep(800/1000)
+                # Wait much longer for completion page to load and CTA to appear
+                for _ in range(30):
+                    await asyncio.sleep(2000/1000)
                     cta = await self.page.evaluate(CERT_CTA_JS)
                     if cta:
+                        self.log(f"Found certificate CTA: {cta.get('text', '')[:50]}")
                         break
+                if not cta:
+                    self.log("CTA not found after polling, trying completion page...")
             else:
                 cta = await self.page.evaluate(CERT_CTA_JS)
         except Exception:
@@ -2066,16 +2425,45 @@ class ThinkificDriver:
         if not cta and not self._completion_tried:
             # the button also lives on the course completion page
             self._completion_tried = True
+            self.log("Trying completion page for certificate CTA...")
             await self.goto(COMPLETION)
-            await asyncio.sleep(1500/1000)
+            await asyncio.sleep(5000/1000)
             cta = await self.page.evaluate(CERT_CTA_JS)
         if not cta:
             body = await self.body_text()
+            self.log(f"GET YOUR CERTIFICATE not found. Body head: {body[:500]}")
             return Outcome(False, "GET YOUR CERTIFICATE not found",
-                           {"body_head": body[:300]})
+                           {"body_head": body[:500]})
         before = len(self.page.context.pages)
         href = (cta or {}).get("href") or ""
-        if not href or "certificate" not in href.lower():
+        kind = (cta or {}).get("kind") or "certificate"
+        if kind == "completion":
+            # "VISIT COMPLETION PAGE" - the GET YOUR CERTIFICATE control
+            # lives on /completion, so follow the link and look again
+            self.log(f"CTA is '{cta.get('text', '')[:40]}' - following to "
+                     "completion page")
+            try:
+                if href:
+                    if not href.startswith("http"):
+                        origin = await self.page.evaluate(
+                            "() => location.origin")
+                        if not href.startswith("/"):
+                            href = "/" + href
+                        href = origin + href
+                    await self.page.goto(href,
+                                         wait_until="domcontentloaded",
+                                         timeout=25000)
+                else:
+                    await self.goto(COMPLETION)
+                await asyncio.sleep(2000/1000)
+                cta2 = await self.page.evaluate(CERT_CTA_JS)
+                if cta2 and cta2.get("kind") == "certificate":
+                    cta = cta2
+                    href = cta2.get("href") or ""
+                    kind = "certificate"
+            except Exception as exc:
+                self.log(f"completion-page follow failed: {exc}")
+        if not href or kind != "certificate":
             # the visible CTA may be a div/span; look for the anchor that
             # actually links to the certificate record
             try:
@@ -2086,6 +2474,7 @@ class ThinkificDriver:
                 }""")
                 if anchor_href:
                     href = anchor_href
+                    kind = "certificate"
             except Exception:
                 pass
         # DOM-level click: no actionability wait; match ANY element whose
@@ -2105,8 +2494,9 @@ class ThinkificDriver:
             if not clicked:
                 link = self.page.locator(
                     "a, button, [role='button']").filter(
-                    has_text=re.compile(r"get\s*your\s*certificate",
-                                        re.I)).first
+                    has_text=re.compile(
+                        r"get\s*your\s*certificate|visit\s*completion",
+                        re.I)).first
                 await link.click(timeout=5000)
         except Exception as exc:
             return Outcome(False, f"certificate button click failed: {exc}")

@@ -80,6 +80,51 @@ async def _route_block_heavy(route):
     await route.continue_()
 
 
+async def _ensure_process_gone(pid: int, timeout: float = 3.0) -> bool:
+    """Make sure a Chrome process we own is really terminated.
+
+    SeleniumBase's ``Browser.stop()`` terminates the browser process it
+    spawned, but the kill can silently fail (antivirus, a stuck child).
+    A surviving instance keeps its profile lock, eats RAM and can take
+    down sibling instances - the classic source of "Target page,
+    context or browser has been closed" half-way through a course.
+    """
+    try:
+        import psutil
+    except Exception:
+        return True
+    try:
+        proc = psutil.Process(pid)
+    except Exception:
+        return True  # already gone
+    try:
+        children = proc.children(recursive=True)
+    except Exception:
+        children = []
+    for child in children:
+        try:
+            child.terminate()
+        except Exception:
+            pass
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+    gone, alive = psutil.wait_procs([proc] + children, timeout=timeout)
+    for p in alive:
+        try:
+            p.kill()
+        except Exception:
+            pass
+    if alive:
+        try:
+            gone2, alive2 = psutil.wait_procs(alive, timeout=1.5)
+            alive = alive2
+        except Exception:
+            pass
+    return not alive
+
+
 INIT_SCRIPT = """
 Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
 try {
@@ -340,13 +385,26 @@ class BrowserSession:
         return await self.context.new_page()
 
     async def stop(self) -> None:
-        """Close this participant's context; keep the shared Chromium alive."""
+        """Tear down the browser this session owns.
+
+        CRITICAL: SeleniumBase's ``Browser.stop()`` is a SYNCHRONOUS
+        method (see seleniumbase/undetected/cdp_driver/browser.py:
+        ``def stop(self, deconstruct=False):``).  Awaiting it raises
+        ``TypeError: object NoneType can't be used in 'await' expression``
+        which used to be swallowed by ``except Exception: pass`` - so the
+        SeleniumBase-owned Chrome process was NEVER terminated.  The
+        stale instances then exhausted memory and killed each other,
+        producing the "Target page, context or browser has been closed"
+        premature closes mid-course.
+        """
         if self._watchdog is not None:
             self._watchdog.cancel()
             self._watchdog = None
         if self._cdp_driver is not None:
-            # close only OUR context, then detach Playwright; leave the
-            # SeleniumBase-owned browser/driver for its own teardown
+            # capture the PID BEFORE stop() nulls it, so we can verify
+            # the Chrome process really died
+            pid = getattr(self._cdp_driver, "_process_pid", None)
+            # close only OUR context, then detach Playwright
             try:
                 if self.context is not None:
                     await self.context.close()
@@ -359,9 +417,14 @@ class BrowserSession:
                 pass
             try:
                 if self._cdp_driver is not None:
-                    await self._cdp_driver.stop()
-            except Exception:
-                pass
+                    # SYNCHRONOUS call - DO NOT await
+                    self._cdp_driver.stop()
+            except Exception as exc:
+                self.last_cloak_error = f"cdp stop: {str(exc)[:120]}"
+            # belt and braces: if the Chrome process is still alive,
+            # kill it - a leaked instance poisons every later loop
+            if pid:
+                await _ensure_process_gone(pid)
             self._cdp_driver = None
             self._playwright = self.browser = self.context = self.page = None
             return

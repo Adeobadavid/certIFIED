@@ -360,7 +360,7 @@ class Engine:
             self.db.log("Batch finished" if not self._stop.is_set()
                         else "Batch stopped")
 
-    async def _open_browser(self):
+    async def _open_browser(self, own_browser: bool = True):
         from .browser import BrowserSession
         course = self.config.get("course", {})
         browser = BrowserSession(
@@ -377,7 +377,8 @@ class Engine:
         except asyncio.CancelledError:
             await browser.stop()
             raise
-        self._browser = browser
+        if not own_browser:
+            self._browser = browser
         return browser
 
     async def _run_batch_async(self, batch_id: str, gap: float) -> None:
@@ -416,10 +417,24 @@ class Engine:
         # so the batch keeps making progress instead of stalling.
         retry_at: dict[str, float] = {}
         failures: dict[str, int] = {}
+        batch_cfg = self.config.get("batch", {})
+        continuous_mode = batch_cfg.get("continuous_mode", True)
+        max_concurrent = batch_cfg.get("max_concurrent_browsers", 20)
         while not self._stop.is_set():
             pending = self.db.pending_session_ids(batch_id)
             if not pending:
-                break
+                # In continuous mode, generate more sessions if queue empty
+                if continuous_mode:
+                    self.db.log(f"Continuous mode: generating more sessions for {batch_id}")
+                    # Add more sessions dynamically
+                    from data.generator import generate_batch
+                    profiles = generate_batch(10, batch_id, scenario="default")
+                    for p in profiles:
+                        pid = self.db.insert_participant(p, session_id=p["session_id"])
+                        self.db.insert_session(p["session_id"], batch_id, participant_id=pid)
+                    continue
+                else:
+                    break
             waiting = [s for s in pending
                        if retry_at.get(s, 0.0) > time.monotonic()]
             runnable = [s for s in pending if s not in set(waiting)]
@@ -433,15 +448,15 @@ class Engine:
             # OWN stealth browser with a staggered launch (one-IP
             # bursts trip Cloudflare rate limits, so launches are
             # spaced out)
-            parallel = max(1, min(10, int(
-                self.config.get("batch", {}).get("parallel", 1))))
+            parallel = max(1, min(max_concurrent, int(
+                batch_cfg.get("parallel", max_concurrent))))
             batch_now = runnable[:parallel]
             if len(batch_now) == 1:
                 await self._run_one(batch_now[0], batch_id, retry_at,
                                     failures)
             else:
                 async def staggered(sid, idx):
-                    await asyncio.sleep(idx * 2.0)
+                    await asyncio.sleep(idx * 1.0)  # Faster stagger for 20 parallel
                     await self._run_one(sid, batch_id, retry_at,
                                         failures)
                 await asyncio.gather(*(
@@ -449,21 +464,23 @@ class Engine:
                     for i, sid in enumerate(batch_now)))
             # interval between rounds: zero means the next loops start
             # immediately after these finish
-            deadline = time.monotonic() + max(0.0, gap)
-            while time.monotonic() < deadline:
-                if self._stop.is_set():
-                    break
-                if self.state == self.PAUSED:
-                    if not self._wait_if_paused():
+            if gap > 0:
+                deadline = time.monotonic() + max(0.0, gap)
+                while time.monotonic() < deadline:
+                    if self._stop.is_set():
                         break
-                    deadline = time.monotonic() + gap
-                await asyncio.sleep(0.5)
+                    if self.state == self.PAUSED:
+                        if not self._wait_if_paused():
+                            break
+                        deadline = time.monotonic() + gap
+                    await asyncio.sleep(0.5)
+            # In continuous mode with gap=0, immediately continue to next batch
 
     async def _run_one(self, sid: str, batch_id: str,
                        retry_at: dict, failures: dict) -> None:
         """Run one session. Each session owns a dedicated stealth browser
         that is closed after certificate capture (fastest reliable mode)."""
-        parallel = max(1, min(10, int(
+        parallel = max(1, min(20, int(
             self.config.get("batch", {}).get("parallel", 1))))
         own_browser = True  # Always close browser after each session
         session = self.db.get_session(sid)
@@ -495,9 +512,9 @@ class Engine:
             if own_browser:
                 # fresh stealth browser per session, closed in finally:
                 # never reuse a stopped one from self._browser
-                browser = await self._open_browser()
+                browser = await self._open_browser(own_browser=True)
             else:
-                browser = self._browser or await self._open_browser()
+                browser = self._browser or await self._open_browser(own_browser=False)
             try:
                 wf = CourseWorkflow(self.config, self.db, self.evidence)
                 trace = await wf.run(session, profile,

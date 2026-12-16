@@ -83,13 +83,14 @@ def create_app() -> Flask:
         body = request.get_json(silent=True) or {}
         if body.get("parallel") is not None:
             config.setdefault("batch", {})["parallel"] = max(
-                1, min(10, int(body["parallel"])))
+                1, min(20, int(body["parallel"])))
             save_config(config)
         result = engine.start(
             sessions=body.get("sessions"),
             interval=body.get("interval_seconds"),
             scenario=body.get("scenario"),
             scenarios=body.get("scenarios"),
+            batch_override=body.get("batch_id"),
         )
         return jsonify(result)
 
