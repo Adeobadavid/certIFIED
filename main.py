@@ -163,13 +163,25 @@ def create_app() -> Flask:
     @app.get("/api/certificates")
     def api_certificates():
         certs = engine.evidence.browse()
-        root = os.path.join(BASE_DIR, "certificates")
         for cert in certs:
-            try:
-                rel = os.path.relpath(cert["image_path"], root)
-                cert["url"] = "/certificates/" + rel.replace(os.sep, "/")
-            except ValueError:
-                cert["url"] = None
+            # Use the actual stored image_path to construct URL
+            image_path = cert.get("image_path", "")
+            if image_path and os.path.exists(image_path):
+                # File exists locally - use the relative path
+                try:
+                    rel = os.path.relpath(image_path, os.path.join(BASE_DIR, "certificates"))
+                    cert["url"] = "/certificates/" + rel.replace(os.sep, "/")
+                except ValueError:
+                    cert["url"] = None
+            else:
+                # Try Drive path from year/week/filename in cert record
+                year = cert.get("year")
+                week = cert.get("week")
+                image_file = cert.get("image_file") or os.path.basename(cert.get("image_path", ""))
+                if year and week and image_file:
+                    cert["url"] = f"/certificates/{year}/{week}/{image_file}"
+                else:
+                    cert["url"] = None
         return jsonify(certs)
 
     # ------------------------------------------------------------------
@@ -395,20 +407,20 @@ def create_app() -> Flask:
         db.log(f"Report exported: {path}")
         return app.response_class(content, mimetype="application/json")
 
-    @app.get("/certificates/<path:relpath>")
-    def serve_certificate(relpath):
+    @app.get("/certificates/<year>/<week>/<filename>")
+    def serve_certificate(year, week, filename):
         # Try local first
-        local_path = os.path.join(BASE_DIR, "certificates", relpath)
+        local_path = os.path.join(BASE_DIR, "certificates", year, week, filename)
         if os.path.exists(local_path):
-            return send_from_directory(os.path.join(BASE_DIR, "certificates"),
-                                       relpath)
+            return send_from_directory(os.path.join(BASE_DIR, "certificates", year, week),
+                                       filename)
         # Try Google Drive
         drive_folder = config.get("evidence", {}).get("drive_folder", "")
         if drive_folder and os.path.isdir(drive_folder):
-            drive_path = os.path.join(drive_folder, "cerTIFIED", "certificates", relpath)
+            drive_path = os.path.join(drive_folder, "cerTIFIED", "certificates", year, week, filename)
             if os.path.exists(drive_path):
-                return send_from_directory(os.path.dirname(drive_path),
-                                           os.path.basename(drive_path))
+                return send_from_directory(os.path.join(drive_folder, "cerTIFIED", "certificates", year, week),
+                                           filename)
         return jsonify({"error": "not found"}), 404
 
     @app.get("/screenshots/<path:relpath>")

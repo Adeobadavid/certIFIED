@@ -62,7 +62,8 @@ class EvidenceManager:
                          image_bytes: bytes, width: int | None = None,
                          height: int | None = None,
                          stage_details: dict | None = None) -> dict:
-        """Persist one certificate image (PNG only) to Google Drive only. No JSON metadata saved."""
+        """Persist one certificate image (PNG only) to Google Drive only. No JSON metadata saved.
+        Deduplicates by SHA256 - if same certificate exists, reuses existing file."""
         session_id = session["session_id"]
         batch_id = session.get("batch_id", "")
         when = datetime.now()
@@ -87,8 +88,36 @@ class EvidenceManager:
         else:
             folder = os.path.join(drive, "cerTIFIED", "certificates", year, week)
         os.makedirs(folder, exist_ok=True)
+        
+        # If duplicate, find existing file and reuse it
+        if duplicate:
+            existing = self.db.get_certificate_by_sha(digest)
+            if existing and existing.get("image_path") and os.path.exists(existing["image_path"]):
+                image_path = existing["image_path"]
+                self.db.log(
+                    f"Certificate duplicate - reusing existing: {os.path.relpath(image_path, BASE_DIR)}",
+                    session_id=session_id,
+                )
+                record = {
+                    "session_id": session_id,
+                    "participant_name": (participant or {}).get("full_name"),
+                    "batch_id": batch_id,
+                    "year": year,
+                    "week": week,
+                    "image_path": image_path,
+                    "sha256": digest,
+                    "image_width": width,
+                    "image_height": height,
+                    "captured_at": when.isoformat(timespec="seconds"),
+                }
+                self.db.update_session(session_id, certificate_path=image_path)
+                self._update_index()
+                record["duplicate"] = True
+                return record
+        
+        # Not duplicate - save new file
         image_path = os.path.join(folder, f"{stem}{ext}")
-        # Ensure unique filename
+        # Ensure unique filename (should not happen with SHA256 dedup, but safety)
         n = 1
         while os.path.exists(image_path):
             image_path = os.path.join(folder, f"{stem}_{n}{ext}")
