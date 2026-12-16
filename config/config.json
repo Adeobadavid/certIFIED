@@ -59,7 +59,7 @@
     "fallback_model": "huihui-coding:latest"
   },
   "evidence": {
-    "drive_folder": "G:/My Drive/dav100",
+    "drive_folder": "G:/My Drive/Cert 10k/Wek1",
     "dedupe_by_sha256": true,
     "organize_by": "year/week"
   },

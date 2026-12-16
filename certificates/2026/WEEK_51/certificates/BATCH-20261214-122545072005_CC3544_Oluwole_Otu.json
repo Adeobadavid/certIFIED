@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-122545072005-S002-CC3544",
+  "batch_id": "BATCH-20261214-122545072005",
+  "participant_name": "Oluwole Otu",
+  "participant_email": "oluwole.otu@live.com",
+  "date": "2026-12-14",
+  "time": "12:31:46",
+  "datetime": "2026-12-14T12:31:46",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-122545072005_CC3544_Oluwole_Otu.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "f4dc350e03f564053e89626985c22eee8eb330e0dc6a3c070c8527cd0e5fd383",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

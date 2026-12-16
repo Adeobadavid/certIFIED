@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-100426157637-S001-234CA5",
+  "batch_id": "BATCH-20261214-100426157637",
+  "participant_name": "Aminu Onyia",
+  "participant_email": "aminu.onyia@mail.ng",
+  "date": "2026-12-14",
+  "time": "10:19:58",
+  "datetime": "2026-12-14T10:19:58",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-100426157637_234CA5_Aminu_Onyia.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "589e295cca86bc0195293a4d2758fc871ef7c46ed0e26e834ed88001c07a258d",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-204359395948-S004-BB6FA3",
+  "batch_id": "BATCH-20261214-204359395948",
+  "participant_name": "Nuhu Ohanele",
+  "participant_email": "nuhu.ohanele@live.com",
+  "date": "2026-12-14",
+  "time": "20:59:31",
+  "datetime": "2026-12-14T20:59:31",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-204359395948_BB6FA3_Nuhu_Ohanele.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "5bf192bd307790cf0bdbf5a2f466a28cc50665ffdb426b0b3e82c0b763c0f2f9",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

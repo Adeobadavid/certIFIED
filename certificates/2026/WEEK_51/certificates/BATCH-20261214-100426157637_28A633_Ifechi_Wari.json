@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-100426157637-S002-28A633",
+  "batch_id": "BATCH-20261214-100426157637",
+  "participant_name": "Ifechi Wari",
+  "participant_email": "ifechi.wari@yahoo.com",
+  "date": "2026-12-14",
+  "time": "10:06:28",
+  "datetime": "2026-12-14T10:06:28",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-100426157637_28A633_Ifechi_Wari.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "df79e2d4248f3e31e81d0204735b5576342f318a6063d7ad7a06859f9653016b",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

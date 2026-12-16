@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-100426157637-S004-4F7FD7",
+  "batch_id": "BATCH-20261214-100426157637",
+  "participant_name": "Danladi Iwu",
+  "participant_email": "danladi.iwu@icloud.com",
+  "date": "2026-12-14",
+  "time": "10:11:01",
+  "datetime": "2026-12-14T10:11:01",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-100426157637_4F7FD7_Danladi_Iwu.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "a9008b1ae98758944541e030c1d2727b444c310b618b019a27370aabb9ce538b",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

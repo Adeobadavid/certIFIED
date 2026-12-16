@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-083135462241-S001-6A98A6",
+  "batch_id": "BATCH-20261214-083135462241",
+  "participant_name": "Chukwuemerije Oyelaran",
+  "participant_email": "chukwuemerije.oyelaran@ymail.com",
+  "date": "2026-12-14",
+  "time": "08:38:28",
+  "datetime": "2026-12-14T08:38:28",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-083135462241_6A98A6_Chukwuemerije_Oyelaran.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "35f5461fadb6bef31c5702a1cf6b972367d258a361f0753e1514b41152438867",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

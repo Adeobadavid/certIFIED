@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-100426157637-S002-5169FA",
+  "batch_id": "BATCH-20261214-100426157637",
+  "participant_name": "Akpabio Chikamso",
+  "participant_email": "akpabio.chikamso@yahoo.com",
+  "date": "2026-12-14",
+  "time": "10:52:48",
+  "datetime": "2026-12-14T10:52:48",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-100426157637_5169FA_Akpabio_Chikamso.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "272e69bea2956aac5b451236ba4b8a5f1e93a095610b22c4b786cc11e17dd886",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

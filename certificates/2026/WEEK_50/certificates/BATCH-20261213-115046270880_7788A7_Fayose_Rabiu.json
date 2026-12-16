@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261213-115046270880-S001-7788A7",
+  "batch_id": "BATCH-20261213-115046270880",
+  "participant_name": "Fayose Rabiu",
+  "participant_email": "fayose.rabiu@gmail.com",
+  "date": "2026-12-13",
+  "time": "11:52:42",
+  "datetime": "2026-12-13T11:52:42",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261213-115046270880_7788A7_Fayose_Rabiu.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "c8962fab0a234c6375bc3496a22e42e9886859d67875d5b1a456325603759b1f",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

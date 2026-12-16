@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261215-111046419513-S002-80925C",
+  "batch_id": "BATCH-20261215-111046419513",
+  "participant_name": "Ogechukwu Osondu",
+  "participant_email": "ogechukwu.osondu@icloud.com",
+  "date": "2026-12-15",
+  "time": "11:23:25",
+  "datetime": "2026-12-15T11:23:25",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261215-111046419513_80925C_Ogechukwu_Osondu.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "c5e462fdbeed553accb6d4cf3035c6d6f9e22cce40f89b29d57892ca1a484580",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

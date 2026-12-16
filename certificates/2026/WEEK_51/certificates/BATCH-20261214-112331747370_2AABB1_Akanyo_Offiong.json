@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-112331747370-S007-2AABB1",
+  "batch_id": "BATCH-20261214-112331747370",
+  "participant_name": "Akanyo Offiong",
+  "participant_email": "akanyo.offiong@zoho.com",
+  "date": "2026-12-14",
+  "time": "11:56:20",
+  "datetime": "2026-12-14T11:56:20",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-112331747370_2AABB1_Akanyo_Offiong.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "d6cbbc08f3f72f1ccf0fd35aeac66105378a15efa1a031587ed1d00a0c73f67d",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

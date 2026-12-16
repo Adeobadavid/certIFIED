@@ -23,7 +23,7 @@ import re
 import time
 
 from .browser import BrowserSession
-from .thinkific import (PLAYER, LessonItem, Outcome, ThinkificDriver,
+from .thinkific import (PAGE_STATE_JS, PLAYER, LessonItem, Outcome, ThinkificDriver,
                         parse_kind)
 
 
@@ -472,15 +472,26 @@ class CourseWorkflow:
 
                 st = await page_state()
                 
-                # If the certificate CTA is active, the course IS 100% complete.
-                # The CTA ("Get your certificate" / "Visit completion page")
-                # appears ONLY when progress == 100% and all modules are full.
-                # Skip ALL partial-module hunting and go straight to certificate.
+                # If the certificate CTA is active AND we're actually at 100% 
+                # completion (on the completion page or course_done), then proceed.
+                # The CTA can appear on intermediate pages (e.g., congratulations at 95%)
+                # so we must verify actual completion.
                 if st and st.get("certificate_cta"):
-                    self.db.log("GET YOUR CERTIFICATE visible - proceeding "
-                                "directly to certificate (course 100%)", session_id=sid)
-                    finished = True
-                    break
+                    progress_100 = (
+                        st.get("course_done") or 
+                        "/completion" in (self.driver.page.url or "") or
+                        st.get("course_progress_pct") == 100 or
+                        (st.get("progress_counter") and 
+                         st["progress_counter"].get("done") == st["progress_counter"].get("total"))
+                    )
+                    if progress_100:
+                        self.db.log("GET YOUR CERTIFICATE visible at 100% - proceeding "
+                                    "directly to certificate", session_id=sid)
+                        finished = True
+                        break
+                    else:
+                        self.db.log("CTA visible but course not 100% - continuing "
+                                    "normal flow", session_id=sid)
                  
                 # Check for partial modules BEFORE any early exit.
                 # If modules are partial, we MUST re-open their items first.
@@ -786,13 +797,24 @@ class CourseWorkflow:
                 # report a PARTIALLY complete module ("3/5"). When it
                 # does, the items of that module are re-opened and
                 # finished through the normal path.
-                # ONLY run this when CTA is NOT active - CTA means 100% done.
+                # ONLY run this when CTA is NOT active AND verified 100% - CTA alone doesn't mean 100%.
                 st = await page_state()
                 if st and st.get("certificate_cta"):
-                    self.db.log("Certificate CTA active - skipping partial "
-                                "module sweep and proceeding to certificate",
-                                session_id=sid)
-                    break
+                    progress_100 = (
+                        st.get("course_done") or 
+                        "/completion" in (driver.page.url or "") or
+                        st.get("course_progress_pct") == 100 or
+                        (st.get("progress_counter") and 
+                         st["progress_counter"].get("done") == st["progress_counter"].get("total"))
+                    )
+                    if progress_100:
+                        self.db.log("Certificate CTA active at 100% - skipping partial "
+                                    "module sweep and proceeding to certificate",
+                                    session_id=sid)
+                        break
+                    else:
+                        self.db.log("CTA visible but course not 100% - running "
+                                    "partial module sweep", session_id=sid)
                 try:
                     mods = await driver.incomplete_modules()
                 except Exception:
@@ -1130,14 +1152,20 @@ class CourseWorkflow:
             await self._stage("surveys", self.stage_surveys)
 
             # GUARD: refuse to enter certificate stage unless the platform
-            # reports 100% completion OR the certificate CTA is active.
-            # The CTA ("Get your certificate" / "Visit completion page")
-            # appears ONLY when progress == 100% and all modules are full.
-            # If CTA is active, bypass the module check entirely.
+            # reports 100% completion. The CTA alone is not enough - it can
+            # appear on intermediate pages (e.g., congratulations at 95%).
+            # We require CTA + verified 100% progress (course_done, completion URL, or progress counter).
             try:
                 st = await self.driver.page.evaluate(PAGE_STATE_JS)
                 cta_active = st and st.get("certificate_cta")
-                if not cta_active:
+                progress_100 = cta_active and (
+                    st.get("course_done") or 
+                    "/completion" in (self.driver.page.url or "") or
+                    st.get("course_progress_pct") == 100 or
+                    (st.get("progress_counter") and 
+                     st["progress_counter"].get("done") == st["progress_counter"].get("total"))
+                )
+                if not progress_100:
                     mods = await self.driver.incomplete_modules()
                     if mods:
                         self.db.log(
@@ -1154,7 +1182,7 @@ class CourseWorkflow:
                                  "total": m.get("total")} for m in mods]}))
                         return self.trace_dicts()
                 else:
-                    self.db.log("Certificate CTA active - bypassing module "
+                    self.db.log("Certificate CTA active at 100% - bypassing module "
                                 "completion check", session_id=sid)
             except Exception as exc:
                 self.db.log(f"course completion check failed: {exc}",

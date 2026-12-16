@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261213-125701810491-S002-F79060",
+  "batch_id": "BATCH-20261213-125701810491",
+  "participant_name": "Somto Abachukwu",
+  "participant_email": "somto.abachukwu@ymail.com",
+  "date": "2026-12-13",
+  "time": "12:59:51",
+  "datetime": "2026-12-13T12:59:51",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261213-125701810491_F79060_Somto_Abachukwu.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "d96cc79dff92cba53ff8c57e9c535f7b852f9b60c6331621f80e3d0ce164b172",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

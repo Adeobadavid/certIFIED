@@ -282,6 +282,15 @@ PAGE_STATE_JS = """
                       total: parseInt(m[2], 10)};
       return null;
     })(),
+    // Course progress percentage from the progress bar element
+    course_progress_pct: (function () {
+      const el = document.querySelector('.course-progress__percent-complete span');
+      if (el) {
+        const m = (el.innerText || '').match(/(\\d{1,3})/);
+        if (m) return parseInt(m[1], 10);
+      }
+      return null;
+    })(),
     question_counter: qm ? {done: qDone, total: qTotal} : null,
     // the module/lesson list exposes per-module "done/total" counters
     module_progress: (function () {
@@ -1765,7 +1774,9 @@ class ThinkificDriver:
                     return Outcome(True, "quiz finished (results screen)")
                 self.log(f"quiz {item.ident}: no choices; counter="
                          f"{q.get('counter') if q else '?'} url={self.page.url}")
-                break
+                # Wait and retry - could be a transitional state
+                await asyncio.sleep(1)
+                continue
             prompt = q["prompt"] or q["counter"]
             choices = q["choices"]
             self.log(f"quiz {item.ident} Q[{q['counter']}] prompt="
@@ -1830,9 +1841,14 @@ class ThinkificDriver:
             self.log(f"quiz {item.ident} Q[{q['counter']}] picked="
                      f"{picked!r} confirm={'ok' if confirmed else 'FAIL'}")
             if not confirmed:
-                # If confirm failed, break - don't retry endlessly
-                break
+                # If confirm failed, try to advance anyway and continue
+                self.log(f"quiz {item.ident}: CONFIRM failed, attempting to advance...")
+                await self._advance_quiz()
+                await asyncio.sleep(0.5)
+                # Don't break - continue to next question
+                continue
             await asyncio.sleep(0.2)
+            # Check if quiz completed on platform
             if await self.page_completed():
                 self.log(f"quiz {item.ident}: completed after confirm")
                 return Outcome(True, f"quiz answered ({picked})",
@@ -2211,9 +2227,13 @@ class ThinkificDriver:
         question exposes CONTINUE, which the caller presses once."""
         try:
             await self.page.evaluate("""() => {
-                const btns = Array.from(document.querySelectorAll('button'));
-                const next = btns.find(b => /^\\s*next\\s*$/i.test(
-                    (b.innerText || '').trim()) && !b.disabled);
+                const btns = Array.from(document.querySelectorAll('button, a[role="button"], input[type="submit"]'));
+                // Look for NEXT button (not Continue, not Confirm)
+                const next = btns.find(b => {
+                    const t = (b.innerText || b.value || '').trim().toLowerCase();
+                    // Match "Next", "Next Question", "Next >" but NOT "Continue", "Confirm", "Submit"
+                    return /^next/.test(t) && !/continue|confirm|submit|finish/.test(t) && !b.disabled;
+                });
                 if (next) { next.click(); return; }
             }""")
         except Exception:

@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-122545072005-S005-4B8C62",
+  "batch_id": "BATCH-20261214-122545072005",
+  "participant_name": "Neny Edu",
+  "participant_email": "neny.edu@live.com",
+  "date": "2026-12-14",
+  "time": "12:56:06",
+  "datetime": "2026-12-14T12:56:06",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-122545072005_4B8C62_Neny_Edu.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "82298bdb4cdc69e9acc11a9a48cd3172bc750f09f69229e790a9c81675121d4b",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

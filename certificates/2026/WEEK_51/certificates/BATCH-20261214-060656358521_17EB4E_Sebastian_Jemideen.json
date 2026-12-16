@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-060656358521-S005-17EB4E",
+  "batch_id": "BATCH-20261214-060656358521",
+  "participant_name": "Sebastian Jemideen",
+  "participant_email": "sebastian.jemideen@live.com",
+  "date": "2026-12-14",
+  "time": "06:13:41",
+  "datetime": "2026-12-14T06:13:41",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-060656358521_17EB4E_Sebastian_Jemideen.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "bef3266b9b39ffbd8018189aabf25c594185c19541b1364fcf35c076e1b9403a",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

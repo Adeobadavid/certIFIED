@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261213-131458724468-S003-846F19",
+  "batch_id": "BATCH-20261213-131458724468",
+  "participant_name": "Akanyo Anosike",
+  "participant_email": "akanyo.anosike@live.com",
+  "date": "2026-12-13",
+  "time": "13:18:56",
+  "datetime": "2026-12-13T13:18:56",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261213-131458724468_846F19_Akanyo_Anosike.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "9990bfc1cd5cfc7a627bf6d146e1232c69137f54bbf9d3f88a84031d2b7a5afb",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

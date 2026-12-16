@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-043754100951-S005-B24D90",
+  "batch_id": "BATCH-20261214-043754100951",
+  "participant_name": "Adiran Okeho",
+  "participant_email": "adiran.okeho@zoho.com",
+  "date": "2026-12-14",
+  "time": "04:48:48",
+  "datetime": "2026-12-14T04:48:48",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-043754100951_B24D90_Adiran_Okeho.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "62626ae9453e1c2d719d707c19a2898cdf1afad5db31ba5d2b7bb7b6f807fad1",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

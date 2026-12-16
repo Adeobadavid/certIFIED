@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-092149524378-S005-D1E5A4",
+  "batch_id": "BATCH-20261214-092149524378",
+  "participant_name": "Ntede Orakpor",
+  "participant_email": "ntede.orakpor@ymail.com",
+  "date": "2026-12-14",
+  "time": "09:24:51",
+  "datetime": "2026-12-14T09:24:51",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-092149524378_D1E5A4_Ntede_Orakpor.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "623315556d32187b213b54c6794ba617c7b831a7e0a64168bcbdcf9c031077a6",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

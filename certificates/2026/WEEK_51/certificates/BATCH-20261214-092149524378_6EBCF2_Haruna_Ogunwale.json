@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-092149524378-S002-6EBCF2",
+  "batch_id": "BATCH-20261214-092149524378",
+  "participant_name": "Haruna Ogunwale",
+  "participant_email": "haruna.ogunwale@zoho.com",
+  "date": "2026-12-14",
+  "time": "09:28:39",
+  "datetime": "2026-12-14T09:28:39",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-092149524378_6EBCF2_Haruna_Ogunwale.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "713ef6c4d5510306c41d490d8f6c5a2b2b4537f5453498ce26ab739bed66d745",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

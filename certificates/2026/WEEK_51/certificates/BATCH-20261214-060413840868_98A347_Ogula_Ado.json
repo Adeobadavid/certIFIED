@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-060413840868-S001-98A347",
+  "batch_id": "BATCH-20261214-060413840868",
+  "participant_name": "Ogula Ado",
+  "participant_email": "ogula.ado@mail.ng",
+  "date": "2026-12-14",
+  "time": "06:05:13",
+  "datetime": "2026-12-14T06:05:13",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-060413840868_98A347_Ogula_Ado.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "e6be381188fb77e0cb0ab1f9d214446b9cf2baa3606e6b9e95fad6fe540f180b",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

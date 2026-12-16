@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-204359395948-S001-589E90",
+  "batch_id": "BATCH-20261214-204359395948",
+  "participant_name": "Oluwaranti Asuquo",
+  "participant_email": "oluwaranti.asuquo@live.com",
+  "date": "2026-12-14",
+  "time": "20:57:59",
+  "datetime": "2026-12-14T20:57:59",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-204359395948_589E90_Oluwaranti_Asuquo.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "48123eb748360ae48a499c54fcfc367108134d7dcab4a1f95fd3476ee3eb1d6c",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

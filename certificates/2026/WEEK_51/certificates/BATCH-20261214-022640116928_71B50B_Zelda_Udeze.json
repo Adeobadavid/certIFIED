@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-022640116928-S001-71B50B",
+  "batch_id": "BATCH-20261214-022640116928",
+  "participant_name": "Zelda Udeze",
+  "participant_email": "zelda.udeze@live.com",
+  "date": "2026-12-14",
+  "time": "02:27:51",
+  "datetime": "2026-12-14T02:27:51",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-022640116928_71B50B_Zelda_Udeze.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "85fc70c0e8d2598a88e556675b21b903ef909e85e27796797e10f71ca4371db0",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

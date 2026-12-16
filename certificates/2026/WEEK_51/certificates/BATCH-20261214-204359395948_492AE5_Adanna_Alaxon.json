@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-204359395948-S003-492AE5",
+  "batch_id": "BATCH-20261214-204359395948",
+  "participant_name": "Adanna Alaxon",
+  "participant_email": "adanna.alaxon@zoho.com",
+  "date": "2026-12-14",
+  "time": "20:59:07",
+  "datetime": "2026-12-14T20:59:07",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-204359395948_492AE5_Adanna_Alaxon.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "89886b115e3c847972bebcffd7a08ca15bfbdac9ba69b1c0b299e2b5d3a0176b",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

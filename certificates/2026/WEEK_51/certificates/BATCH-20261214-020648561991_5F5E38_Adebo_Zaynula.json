@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-020648561991-S001-5F5E38",
+  "batch_id": "BATCH-20261214-020648561991",
+  "participant_name": "Adebo Zaynula",
+  "participant_email": "adebo.zaynula@aol.com",
+  "date": "2026-12-14",
+  "time": "02:08:15",
+  "datetime": "2026-12-14T02:08:15",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-020648561991_5F5E38_Adebo_Zaynula.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "4e661dcacd5a58ff420f5ea3a852a94fb67253ccf265732e46b4c9a5f7d44ef1",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

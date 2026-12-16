@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-024023084262-S005-CCC87E",
+  "batch_id": "BATCH-20261214-024023084262",
+  "participant_name": "Iortyor Anibara",
+  "participant_email": "iortyor.anibara@icloud.com",
+  "date": "2026-12-14",
+  "time": "02:49:44",
+  "datetime": "2026-12-14T02:49:44",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-024023084262_CCC87E_Iortyor_Anibara.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "9cb45b0894d426a670a68aaebbc06735957fe1876072ea2d2445b378105cc58f",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

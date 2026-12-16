@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-021119796131-S002-0A5336",
+  "batch_id": "BATCH-20261214-021119796131",
+  "participant_name": "Uduma Ajagun",
+  "participant_email": "uduma.ajagun@live.com",
+  "date": "2026-12-14",
+  "time": "02:25:09",
+  "datetime": "2026-12-14T02:25:09",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-021119796131_0A5336_Uduma_Ajagun.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "1dd50b85a09f4a30fcbdd19e7a75df6feb3b7c3f967fb04e5b2908d4ff3df8a2",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

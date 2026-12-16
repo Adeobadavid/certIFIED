@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-112331747370-S002-0AF22A",
+  "batch_id": "BATCH-20261214-112331747370",
+  "participant_name": "Amachukwu Aka",
+  "participant_email": "amachukwu.aka@ymail.com",
+  "date": "2026-12-14",
+  "time": "11:37:09",
+  "datetime": "2026-12-14T11:37:09",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-112331747370_0AF22A_Amachukwu_Aka.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "1921f2bd0a9c02445b32ced29c5a6df6057ae3ec69e1e92307457653df8aa819",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

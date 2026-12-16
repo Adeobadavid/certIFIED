@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-092149524378-S003-B43DA4",
+  "batch_id": "BATCH-20261214-092149524378",
+  "participant_name": "Obidima Oluwatimilehin",
+  "participant_email": "obidima.oluwatimilehin@icloud.com",
+  "date": "2026-12-14",
+  "time": "09:55:05",
+  "datetime": "2026-12-14T09:55:05",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-092149524378_B43DA4_Obidima_Oluwatimilehin.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "e080dab24245eb4ac9ec7ee2f40024dcada32ff45fb0ed4353cc47af60d83606",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-100426157637-S001-02CCF6",
+  "batch_id": "BATCH-20261214-100426157637",
+  "participant_name": "Oby OdhiamboO",
+  "participant_email": "oby.odhiamboo@gmail.com",
+  "date": "2026-12-14",
+  "time": "10:37:38",
+  "datetime": "2026-12-14T10:37:38",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-100426157637_02CCF6_Oby_OdhiamboO.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "910b9f026b741484d1a49d8200b896f857e37cfc264d933ab71c33239badb50e",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

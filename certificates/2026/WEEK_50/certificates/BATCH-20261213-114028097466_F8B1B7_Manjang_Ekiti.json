@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261213-114028097466-S005-F8B1B7",
+  "batch_id": "BATCH-20261213-114028097466",
+  "participant_name": "Manjang Ekiti",
+  "participant_email": "manjang.ekiti@hotmail.com",
+  "date": "2026-12-13",
+  "time": "11:44:28",
+  "datetime": "2026-12-13T11:44:28",
+  "year": "2026",
+  "week": "WEEK_50",
+  "kind": "png",
+  "image_file": "BATCH-20261213-114028097466_F8B1B7_Manjang_Ekiti.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "f38f8161143673f641c93bf05980b7e2b8ff658e0962793156ca86b5ec883a54",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-112331747370-S001-17DA37",
+  "batch_id": "BATCH-20261214-112331747370",
+  "participant_name": "Ammara Odufade",
+  "participant_email": "ammara.odufade@ymail.com",
+  "date": "2026-12-14",
+  "time": "11:27:31",
+  "datetime": "2026-12-14T11:27:31",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-112331747370_17DA37_Ammara_Odufade.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "3e7a6e42bdd42ecc3acb492c48c3a3148171e5913be6186f7841ab73675b6ead",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

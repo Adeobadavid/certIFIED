@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-024023084262-S001-C18637",
+  "batch_id": "BATCH-20261214-024023084262",
+  "participant_name": "Kolosumi Osho",
+  "participant_email": "kolosumi.osho@live.com",
+  "date": "2026-12-14",
+  "time": "02:45:33",
+  "datetime": "2026-12-14T02:45:33",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-024023084262_C18637_Kolosumi_Osho.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "b3d9c310b34b35e4623c267b3c740b0fa4365a660ccce053df839cbcef7aac4b",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

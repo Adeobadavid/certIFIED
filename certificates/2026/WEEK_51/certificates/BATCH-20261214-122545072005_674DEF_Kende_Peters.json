@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-122545072005-S003-674DEF",
+  "batch_id": "BATCH-20261214-122545072005",
+  "participant_name": "Kende Peters",
+  "participant_email": "kende.peters@outlook.com",
+  "date": "2026-12-14",
+  "time": "12:29:39",
+  "datetime": "2026-12-14T12:29:39",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-122545072005_674DEF_Kende_Peters.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "51fa2af66fa21275e4637e4217bd1ca3f0e8ffd2aaae65755c5917143096b852",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

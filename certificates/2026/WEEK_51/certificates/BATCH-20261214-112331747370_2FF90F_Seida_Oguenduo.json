@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-112331747370-S006-2FF90F",
+  "batch_id": "BATCH-20261214-112331747370",
+  "participant_name": "Seida Oguenduo",
+  "participant_email": "seida.oguenduo@mail.ng",
+  "date": "2026-12-14",
+  "time": "12:03:39",
+  "datetime": "2026-12-14T12:03:39",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-112331747370_2FF90F_Seida_Oguenduo.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "236cfbbda3d347c720f6863e9845bd08b434244af04ed38e0e4bbf9817159f29",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

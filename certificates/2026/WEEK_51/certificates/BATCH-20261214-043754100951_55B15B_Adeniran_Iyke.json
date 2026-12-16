@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-043754100951-S002-55B15B",
+  "batch_id": "BATCH-20261214-043754100951",
+  "participant_name": "Adeniran Iyke",
+  "participant_email": "adeniran.iyke@live.com",
+  "date": "2026-12-14",
+  "time": "04:44:50",
+  "datetime": "2026-12-14T04:44:50",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-043754100951_55B15B_Adeniran_Iyke.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "65f4cfcd356ae8cedd2dedd124ce6a7d7cc75243e34131c1d815ab0dc1523923",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

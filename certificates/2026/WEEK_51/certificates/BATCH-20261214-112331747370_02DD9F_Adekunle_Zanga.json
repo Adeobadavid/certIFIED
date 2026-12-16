@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-112331747370-S001-02DD9F",
+  "batch_id": "BATCH-20261214-112331747370",
+  "participant_name": "Adekunle Zanga",
+  "participant_email": "adekunle.zanga@ymail.com",
+  "date": "2026-12-14",
+  "time": "11:38:21",
+  "datetime": "2026-12-14T11:38:21",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-112331747370_02DD9F_Adekunle_Zanga.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "c1026c40f614017114a55a64052b82969c94ef4b22bef6574b6ff17b5681f71f",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

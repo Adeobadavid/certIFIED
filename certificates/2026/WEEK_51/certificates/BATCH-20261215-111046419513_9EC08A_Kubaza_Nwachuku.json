@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261215-111046419513-S010-9EC08A",
+  "batch_id": "BATCH-20261215-111046419513",
+  "participant_name": "Kubaza Nwachuku",
+  "participant_email": "kubaza.nwachuku@ymail.com",
+  "date": "2026-12-15",
+  "time": "11:47:17",
+  "datetime": "2026-12-15T11:47:17",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261215-111046419513_9EC08A_Kubaza_Nwachuku.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "1a64aaab336958b321ac65184b8e961585399492f1754a3041fa53f56455ddbb",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}

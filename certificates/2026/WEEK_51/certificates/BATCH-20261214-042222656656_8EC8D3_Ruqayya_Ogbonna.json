@@ -1,0 +1,20 @@
+{
+  "session_id": "BATCH-20261214-042222656656-S001-8EC8D3",
+  "batch_id": "BATCH-20261214-042222656656",
+  "participant_name": "Ruqayya Ogbonna",
+  "participant_email": "ruqayya.ogbonna@mail.ng",
+  "date": "2026-12-14",
+  "time": "04:23:05",
+  "datetime": "2026-12-14T04:23:05",
+  "year": "2026",
+  "week": "WEEK_51",
+  "kind": "png",
+  "image_file": "BATCH-20261214-042222656656_8EC8D3_Ruqayya_Ogbonna.png",
+  "image_width": 928,
+  "image_height": 655,
+  "sha256": "08db8b3ccb6d9e5249b739acb8b6633e33d9dddf0cc00ca15c34833e988d8a35",
+  "duplicate_of_existing": false,
+  "stage_details": {
+    "selector": "issuer_artwork"
+  }
+}
