@@ -277,7 +277,8 @@ class CourseWorkflow:
         if worker._fast_nav_ready:
             return
         try:
-            own = await worker.harvest(reload=True)
+            # Worker page is already on the player; avoid full reload
+            own = await worker.harvest(reload=False)
             by_url = {i.url: i for i in own}
             for it in self.items:
                 mine = by_url.get(it.url)
@@ -412,14 +413,22 @@ class CourseWorkflow:
                 return None
 
         async def goto_item(item):
-            await driver.goto(item.url)
+            # Use fast in-app navigation when ready; fall back to full page load
+            used_fast = await driver.open_item(item)
+            if not used_fast:
+                await driver.goto(item.url)
             await driver.wait_content(timeout=8000)
 
         # not standing on an item yet (fresh login): jump straight to
-        # the first incomplete item - no detour through the player root
+        # the first incomplete item - use fast navigation when ready
         if parse_kind(driver.page.url or "")[0] is None:
             nxt0 = next_target()
-            await driver.goto(nxt0.url if nxt0 is not None else PLAYER)
+            if nxt0 is not None:
+                used_fast = await driver.open_item(nxt0)
+                if not used_fast:
+                    await driver.goto(nxt0.url)
+            else:
+                await driver.goto(PLAYER)
             await asyncio.sleep(300 / 1000)
 
         async def check_partial_modules():
@@ -838,7 +847,7 @@ class CourseWorkflow:
             try:
                 await driver.goto(PLAYER)
                 await driver.wait_content(timeout=10000)
-                fresh = await driver.harvest()
+                fresh = await driver.harvest(reload=False)
                 if fresh:
                     # keep the completion flags we already know about:
                     # a fresh harvest can drop them and then every item
