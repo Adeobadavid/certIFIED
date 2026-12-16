@@ -273,7 +273,7 @@ class BrowserSession:
 
     async def _watch_browser(self) -> None:
         while self._cdp_driver is not None:
-            await asyncio.sleep(4)
+            await asyncio.sleep(2)  # Check every 2s instead of 4s
             try:
                 if self.browser is not None and not self.browser.is_connected():
                     raise RuntimeError("CDP browser disconnected")

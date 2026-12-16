@@ -397,8 +397,19 @@ def create_app() -> Flask:
 
     @app.get("/certificates/<path:relpath>")
     def serve_certificate(relpath):
-        return send_from_directory(os.path.join(BASE_DIR, "certificates"),
-                                   relpath)
+        # Try local first
+        local_path = os.path.join(BASE_DIR, "certificates", relpath)
+        if os.path.exists(local_path):
+            return send_from_directory(os.path.join(BASE_DIR, "certificates"),
+                                       relpath)
+        # Try Google Drive
+        drive_folder = config.get("evidence", {}).get("drive_folder", "")
+        if drive_folder and os.path.isdir(drive_folder):
+            drive_path = os.path.join(drive_folder, "cerTIFIED", "certificates", relpath)
+            if os.path.exists(drive_path):
+                return send_from_directory(os.path.dirname(drive_path),
+                                           os.path.basename(drive_path))
+        return jsonify({"error": "not found"}), 404
 
     @app.get("/screenshots/<path:relpath>")
     def serve_screenshot(relpath):

@@ -559,13 +559,20 @@ class Engine:
             if status != "completed" and not reached_handoff and not self._stop.is_set():
                 failures[sid] = failures.get(sid, 0) + 1
                 if failures[sid] <= 3:
-                    retry_at[sid] = time.monotonic() + 90
+                    # Browser loss = 10s retry, other failures = 90s
+                    is_browser_loss = failed_stage and (
+                        "browser lost" in failed_stage.get("detail", "").lower()
+                        or "target" in failed_stage.get("detail", "").lower()
+                        or "closed" in failed_stage.get("detail", "").lower()
+                    )
+                    retry_delay = 10 if is_browser_loss else 90
+                    retry_at[sid] = time.monotonic() + retry_delay
                     self.db.update_session(
                         sid, status="pending",
                         current_stage=None, completed_at=None)
                     self.db.log(
                         f"Session {sid} requeued "
-                        f"(attempt {failures[sid]}, retry in 90s)",
+                        f"(attempt {failures[sid]}, retry in {retry_delay}s)",
                         session_id=sid)
             # diagnosis tail runs in the background: the certificate is
             # already saved, so the browser closes and the next loop

@@ -631,7 +631,9 @@ class ThinkificDriver:
                 # SeleniumBase CDP solves the managed challenge directly -
                 # no cookie reroll needed
                 try:
-                    await self._solve_captcha()
+                    await asyncio.wait_for(self._solve_captcha(), timeout=30.0)
+                except asyncio.TimeoutError:
+                    self.log("solve_captcha timed out after 30s")
                 except Exception:
                     pass
                 await asyncio.sleep(5000/1000)
@@ -654,7 +656,9 @@ class ThinkificDriver:
         # the rendered widget box and wait it out
         if self._solve_captcha is not None:
             try:
-                await self._solve_captcha()
+                await asyncio.wait_for(self._solve_captcha(), timeout=30.0)
+            except asyncio.TimeoutError:
+                self.log("solve_captcha timed out after 30s (last resort)")
             except Exception:
                 pass
         for frame in page.frames:
