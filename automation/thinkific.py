@@ -1802,7 +1802,8 @@ class ThinkificDriver:
                         target = c
                         break
             if target is None:
-                target = self._quiz_choice(choices, self.assessment_option)
+                target = self._quiz_choice(choices,
+                                           self._default_quiz_option())
             if target is not None:
                 picked = target["text"][:40]
                 # DOM click + verification: Playwright actionability was
@@ -2257,6 +2258,15 @@ class ThinkificDriver:
                        f"steps={steps[:6]} buttons={btns} "
                        f"url={(frame.url or '')[:90]}",
                        {"answered": answered, "steps": steps})
+
+    def _default_quiz_option(self) -> str:
+        """Default answer when nothing is learned yet: B ~75% of the
+        time, A/C split the remaining 25%. Learned answers (memory)
+        always win over this guess."""
+        r = random.random()
+        if r < 0.75:
+            return "B"
+        return "A" if random.random() < 0.5 else "C"
 
     def _quiz_choice(self, choices: list, option: str):
         """Pick the option letter from the rendered choices."""

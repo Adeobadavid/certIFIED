@@ -412,69 +412,93 @@ class Engine:
                 self._browser = None
 
     async def _run_rounds(self, batch_id: str, gap: float) -> None:
-        # Cloudflare hands out verdicts in time-waves: a bad window makes
-        # every sign-up lose. Failed sessions are requeued with a cooldown
-        # so the batch keeps making progress instead of stalling.
+        # Continuous worker pool: `parallel` workers each pull the next
+        # runnable session the MOMENT their previous one ends, so a
+        # finished loop is immediately replaced - no batch barrier, no
+        # waiting for the slowest session. Failed sessions are requeued
+        # with a cooldown (Cloudflare time-waves) and picked up by any
+        # free worker.
         retry_at: dict[str, float] = {}
         failures: dict[str, int] = {}
         batch_cfg = self.config.get("batch", {})
         continuous_mode = batch_cfg.get("continuous_mode", True)
         max_concurrent = batch_cfg.get("max_concurrent_browsers", 20)
-        while not self._stop.is_set():
-            pending = self.db.pending_session_ids(batch_id)
-            if not pending:
-                # In continuous mode, generate more sessions if queue empty
-                if continuous_mode:
-                    self.db.log(f"Continuous mode: generating more sessions for {batch_id}")
-                    # Add more sessions dynamically
-                    from data.generator import generate_batch
-                    profiles = generate_batch(10, batch_id, scenario="default")
-                    for p in profiles:
-                        pid = self.db.insert_participant(p, session_id=p["session_id"])
-                        self.db.insert_session(p["session_id"], batch_id, participant_id=pid)
-                    continue
-                else:
+        parallel = max(1, min(max_concurrent, int(
+            batch_cfg.get("parallel", 1))))
+        inflight: set[str] = set()
+        claim_lock = asyncio.Lock()
+        gen_lock = asyncio.Lock()
+
+        async def paused_wait() -> bool:
+            while self.state == self.PAUSED and not self._stop.is_set():
+                await asyncio.sleep(0.5)
+            return not self._stop.is_set()
+
+        async def claim() -> str | None:
+            """Atomically claim the next runnable pending session."""
+            async with claim_lock:
+                if self._stop.is_set():
+                    return None
+                pending = self.db.pending_session_ids(batch_id)
+                now = time.monotonic()
+                for sid in pending:
+                    if sid in inflight:
+                        continue
+                    if retry_at.get(sid, 0.0) > now:
+                        continue
+                    inflight.add(sid)
+                    try:
+                        self.db.update_session(
+                            sid, status="running",
+                            started_at=Database.now())
+                    except Exception:
+                        pass
+                    return sid
+                return None
+
+        async def generate_more() -> None:
+            """Continuous mode: refill the queue when it runs dry."""
+            async with gen_lock:
+                if self.db.pending_session_ids(batch_id):
+                    return
+                from data.generator import generate_batch
+                self.db.log(f"Continuous mode: generating more sessions "
+                            f"for {batch_id}")
+                profiles = generate_batch(10, batch_id, scenario="default")
+                for p in profiles:
+                    pid = self.db.insert_participant(
+                        p, session_id=p["session_id"])
+                    self.db.insert_session(p["session_id"], batch_id,
+                                           participant_id=pid)
+
+        async def worker(idx: int) -> None:
+            if idx:
+                # stagger launches: one-IP bursts trip Cloudflare
+                await asyncio.sleep(idx * 1.0)
+            while not self._stop.is_set():
+                if not await paused_wait():
                     break
-            waiting = [s for s in pending
-                       if retry_at.get(s, 0.0) > time.monotonic()]
-            runnable = [s for s in pending if s not in set(waiting)]
-            if not runnable:
-                if waiting:
-                    wake = min(retry_at[s] for s in waiting)
-                    await asyncio.sleep(max(1.0, wake - time.monotonic()))
-                    continue
-                break
-            # run up to `parallel` sessions concurrently, each on its
-            # OWN stealth browser with a staggered launch (one-IP
-            # bursts trip Cloudflare rate limits, so launches are
-            # spaced out)
-            parallel = max(1, min(max_concurrent, int(
-                batch_cfg.get("parallel", max_concurrent))))
-            batch_now = runnable[:parallel]
-            if len(batch_now) == 1:
-                await self._run_one(batch_now[0], batch_id, retry_at,
-                                    failures)
-            else:
-                async def staggered(sid, idx):
-                    await asyncio.sleep(idx * 1.0)  # Faster stagger for 20 parallel
+                sid = await claim()
+                if sid is None:
+                    pending = self.db.pending_session_ids(batch_id)
+                    if not pending and continuous_mode:
+                        await generate_more()
+                        sid = await claim()
+                    if sid is None:
+                        if not pending and not continuous_mode:
+                            break  # queue empty and no refills
+                        # nothing runnable right now (cooldowns): poll
+                        await asyncio.sleep(2.0)
+                        continue
+                try:
                     await self._run_one(sid, batch_id, retry_at,
                                         failures)
-                await asyncio.gather(*(
-                    staggered(sid, i)
-                    for i, sid in enumerate(batch_now)))
-            # interval between rounds: zero means the next loops start
-            # immediately after these finish
-            if gap > 0:
-                deadline = time.monotonic() + max(0.0, gap)
-                while time.monotonic() < deadline:
-                    if self._stop.is_set():
-                        break
-                    if self.state == self.PAUSED:
-                        if not self._wait_if_paused():
-                            break
-                        deadline = time.monotonic() + gap
-                    await asyncio.sleep(0.5)
-            # In continuous mode with gap=0, immediately continue to next batch
+                finally:
+                    inflight.discard(sid)
+                if gap > 0:
+                    await asyncio.sleep(gap)
+
+        await asyncio.gather(*(worker(i) for i in range(parallel)))
 
     async def _run_one(self, sid: str, batch_id: str,
                        retry_at: dict, failures: dict) -> None:
