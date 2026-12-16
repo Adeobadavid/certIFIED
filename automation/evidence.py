@@ -62,7 +62,7 @@ class EvidenceManager:
                          image_bytes: bytes, width: int | None = None,
                          height: int | None = None,
                          stage_details: dict | None = None) -> dict:
-        """Persist one certificate image (PNG or PDF) + JSON metadata to Google Drive only."""
+        """Persist one certificate image (PNG only) to Google Drive only. No JSON metadata saved."""
         session_id = session["session_id"]
         batch_id = session.get("batch_id", "")
         when = datetime.now()
@@ -70,8 +70,8 @@ class EvidenceManager:
 
         digest = sha256_bytes(image_bytes)
         duplicate = self.dedupe and self.db.certificate_exists(digest)
-        is_pdf = image_bytes[:5] == b"%PDF-"
-        ext = ".pdf" if is_pdf else ".png"
+        # Force PNG only
+        ext = ".png"
 
         safe_name = (participant or {}).get("full_name", session_id)
         safe_name = "".join(c if c.isalnum() else "_" for c in safe_name)
@@ -97,44 +97,17 @@ class EvidenceManager:
         with open(image_path, "wb") as fh:
             fh.write(image_bytes)
 
-        meta = {
-            "session_id": session_id,
-            "batch_id": batch_id,
-            "participant_name": (participant or {}).get("full_name"),
-            "participant_email": (participant or {}).get("email"),
-            "date": when.strftime("%Y-%m-%d"),
-            "time": when.strftime("%H:%M:%S"),
-            "datetime": when.isoformat(timespec="seconds"),
-            "year": year,
-            "week": week,
-            "kind": "pdf" if is_pdf else "png",
-            "image_file": os.path.basename(image_path),
-            "image_width": width,
-            "image_height": height,
-            "sha256": digest,
-            "duplicate_of_existing": duplicate,
-            "stage_details": stage_details or {},
-        }
-        metadata_path = os.path.join(folder, f"{stem}.json")
-        n = 1
-        while os.path.exists(metadata_path):
-            metadata_path = os.path.join(folder, f"{stem}_{n}.json")
-            n += 1
-        with open(metadata_path, "w", encoding="utf-8") as fh:
-            json.dump(meta, fh, indent=2)
-
         record = {
             "session_id": session_id,
-            "participant_name": meta["participant_name"],
+            "participant_name": (participant or {}).get("full_name"),
             "batch_id": batch_id,
             "year": year,
             "week": week,
             "image_path": image_path,
-            "metadata_path": metadata_path,
             "sha256": digest,
             "image_width": width,
             "image_height": height,
-            "captured_at": meta["datetime"],
+            "captured_at": when.isoformat(timespec="seconds"),
         }
         if not duplicate:
             self.db.insert_certificate(record)

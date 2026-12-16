@@ -1731,13 +1731,14 @@ class ThinkificDriver:
             # asynchronously after navigation; reading too early sees none.
             # (Do NOT match 'certificate' in body text: the sidebar nav
             # contains it and would satisfy the wait before radios exist.)
+            # Increased timeout to 15s for slow connections
             try:
                 await self.page.wait_for_function(
                     """() => document.querySelectorAll(
                         '.course-player__quiz [role="radio"]').length > 0
                         || document.querySelector(
                             '.course-player__quiz__prompt')""",
-                    timeout=8000)
+                    timeout=15000)
             except PWTimeout:
                 pass
             q = await self.page.evaluate("""() => {
@@ -1837,6 +1838,10 @@ class ThinkificDriver:
                                 pass
                         break
 
+            # LEARN FROM PLATFORM FEEDBACK: After CONFIRM, if the answer was wrong,
+            # the platform highlights the correct one. Capture it for next time.
+            # This runs after CONFIRM but before advancing to next question.
+
             confirmed = await self._confirm()
             self.log(f"quiz {item.ident} Q[{q['counter']}] picked="
                      f"{picked!r} confirm={'ok' if confirmed else 'FAIL'}")
@@ -1848,6 +1853,46 @@ class ThinkificDriver:
                 # Don't break - continue to next question
                 continue
             await asyncio.sleep(0.2)
+            
+            # LEARN FROM PLATFORM FEEDBACK: After CONFIRM, check if answer was wrong
+            # and platform revealed the correct one. Capture for next attempts.
+            try:
+                correct_from_feedback = await self.page.evaluate("""() => {
+                    // Look for platform feedback showing correct answer
+                    const feedback = document.querySelector(
+                        '[class*="correct"], [class*="right-answer"], [class*="answer-reveal"]');
+                    if (feedback) {
+                        const text = (feedback.innerText || '').trim();
+                        // Also check for radio that's now marked as correct
+                        const correctRadio = document.querySelector(
+                            '[role="radio"][aria-checked="true"][class*="correct"], ' +
+                            '[role="radio"][class*="correct"], ' +
+                            '[role="radio"][data-correct="true"]');
+                        return text || (correctRadio ? (correctRadio.innerText || '').trim() : '');
+                    }
+                    // Check for "Incorrect" / "Wrong" feedback with correct answer shown
+                    const bodyText = (document.body.innerText || '').toLowerCase();
+                    if (/incorrect|wrong answer|try again/i.test(bodyText)) {
+                        const correctEl = document.querySelector(
+                            '[class*="correct-answer"], [class*="right-answer"], ' +
+                            '[class*="correct-choice"], .quiz-feedback--correct');
+                        if (correctEl) return (correctEl.innerText || '').trim();
+                    }
+                    return '';
+                }""")
+                if correct_from_feedback and prompt:
+                    # Store the correct answer for future attempts
+                    self.memory[prompt] = correct_from_feedback
+                    if self.db is not None:
+                        try:
+                            self.db.remember_answer(prompt, correct_from_feedback)
+                        except Exception:
+                            pass
+                    self.log(f"quiz {item.ident}: LEARNED correct answer from feedback: "
+                             f"{correct_from_feedback[:60]!r}")
+            except Exception:
+                pass
+            
             # Check if quiz completed on platform
             if await self.page_completed():
                 self.log(f"quiz {item.ident}: completed after confirm")
