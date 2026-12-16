@@ -457,19 +457,31 @@ class Engine:
                 return None
 
         async def generate_more() -> None:
-            """Continuous mode: refill the queue when it runs dry."""
+            """Continuous mode: refill the queue when it runs dry.
+            REUSE FIRST: existing accounts that never got a certificate
+            are re-queued before registering brand-new ones."""
             async with gen_lock:
                 if self.db.pending_session_ids(batch_id):
                     return
-                from data.generator import generate_batch
-                self.db.log(f"Continuous mode: generating more sessions "
-                            f"for {batch_id}")
-                profiles = generate_batch(10, batch_id, scenario="default")
-                for p in profiles:
-                    pid = self.db.insert_participant(
-                        p, session_id=p["session_id"])
-                    self.db.insert_session(p["session_id"], batch_id,
-                                           participant_id=pid)
+                from data.generator import generate_batch, generate_session_id
+                count = 10
+                reused = self._reusable_participants(count)
+                for i, p in enumerate(reused, 1):
+                    sid = generate_session_id(batch_id, 9000 + i)
+                    self.db.insert_session(sid, batch_id,
+                                           participant_id=p["id"],
+                                           reused=True)
+                self.db.log(f"Continuous mode: reusing {len(reused)} "
+                            f"existing account(s) for {batch_id}")
+                remaining = count - len(reused)
+                if remaining > 0:
+                    profiles = generate_batch(remaining, batch_id,
+                                              scenario="default")
+                    for p in profiles:
+                        pid = self.db.insert_participant(
+                            p, session_id=p["session_id"])
+                        self.db.insert_session(p["session_id"], batch_id,
+                                               participant_id=pid)
 
         async def worker(idx: int) -> None:
             if idx:
