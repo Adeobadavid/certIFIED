@@ -786,6 +786,23 @@ class CourseWorkflow:
                         nxt = next_target(ident)
                         if nxt is not None:
                             await goto_item(nxt)
+                    else:
+                        # SURVEY BOUNCE PREVENTION: after advancing from a survey,
+                        # verify we're not bouncing back to the same survey.
+                        # Some surveys (like "get to know you") appear complete but
+                        # the platform redirects back to them.
+                        if item.kind == "survey":
+                            await asyncio.sleep(1)  # let any redirect settle
+                            current_kind, current_ident = parse_kind(driver.page.url or "")
+                            if current_kind == "survey" and current_ident == ident:
+                                # Bounced back to the same survey - it wasn't actually complete
+                                self.db.log(f"Survey bounce detected for {ident} - "
+                                            f"re-processing", session_id=sid)
+                                # Remove from completed so it gets re-processed properly
+                                self.item_results.pop(ident, None)
+                                force_reopen.add(ident)
+                                await goto_item(item)
+                                continue
 
             if finished or not self.items:
                 break

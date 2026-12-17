@@ -2222,13 +2222,21 @@ class ThinkificDriver:
                          f"{answered}/{required} questions answered "
                          f"(counter {last_done}/{required}) - NOT complete")
             else:
-                return Outcome(True,
-                               f"survey answered ({answered} questions), "
-                               f"widget cleared",
-                               data={"answered": answered,
-                                     "required": required,
-                                     "counter_done": max(last_done, answered),
-                                     "counter_total": required})
+                # BOUNCE CHECK: verify the survey widget doesn't reappear
+                await asyncio.sleep(0.5)
+                check = await self.page.evaluate(SURVEY_STATE_JS)
+                if check and (check.get("choices") or check.get("hasTextarea")
+                              or check.get("selects") or check.get("hasInput")):
+                    self.log(f"Survey {item.ident} widget reappeared after clearing - bounce detected")
+                    # Don't return success; fall through to retry logic
+                else:
+                    return Outcome(True,
+                                   f"survey answered ({answered} questions), "
+                                   f"widget cleared",
+                                   data={"answered": answered,
+                                         "required": required,
+                                         "counter_done": max(last_done, answered),
+                                         "counter_total": required})
         # questions answered but a trailing page blocked the loop:
         # press CONTINUE and re-check before declaring a stall
         if answered:
@@ -2238,13 +2246,21 @@ class ThinkificDriver:
                     self.log(f"survey [{item.ident}] only {answered}/{required} "
                              f"questions after continue - NOT complete")
                 else:
-                    return Outcome(True,
-                                   f"survey answered ({answered} questions), "
-                                   f"continued past the trailing page",
-                                   data={"answered": answered,
-                                         "required": required,
-                                         "counter_done": max(last_done, answered),
-                                         "counter_total": required})
+                    # BOUNCE CHECK: verify the survey widget doesn't reappear
+                    await asyncio.sleep(0.5)
+                    check = await self.page.evaluate(SURVEY_STATE_JS)
+                    if check and (check.get("choices") or check.get("hasTextarea")
+                                  or check.get("selects") or check.get("hasInput")):
+                        self.log(f"Survey {item.ident} widget reappeared after continue - bounce detected")
+                        # Don't return success; fall through to retry logic
+                    else:
+                        return Outcome(True,
+                                       f"survey answered ({answered} questions), "
+                                       f"continued past the trailing page",
+                                       data={"answered": answered,
+                                             "required": required,
+                                             "counter_done": max(last_done, answered),
+                                             "counter_total": required})
         btns: list[str] = []
         try:
             btns = await frame.evaluate(
