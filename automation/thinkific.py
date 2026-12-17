@@ -595,6 +595,14 @@ class ThinkificDriver:
             await self.page.unroute("**/*")
             self._assets_blocked = False
 
+    def _is_certificate_page(self, url: str) -> bool:
+        """Check if URL is a certificate page that needs assets unblocked."""
+        if not url:
+            return False
+        url_lower = url.lower()
+        return ("/certificates/" in url_lower or 
+                "certificate" in url_lower and "record" in url_lower)
+
     async def _ensure_assets_unblocked(self) -> None:
         """Ensure assets are unblocked (for certificate pages)."""
         if self._assets_blocked:
@@ -603,6 +611,14 @@ class ThinkificDriver:
     async def _ensure_assets_blocked(self) -> None:
         """Ensure assets are blocked (for regular course pages)."""
         if not self._assets_blocked:
+            await self._block_assets(True)
+
+    async def _update_asset_blocking_for_url(self, url: str) -> None:
+        """Smart asset blocking based on URL - unblock for certificate pages."""
+        is_cert_page = self._is_certificate_page(url)
+        if is_cert_page and self._assets_blocked:
+            await self._block_assets(False)
+        elif not is_cert_page and not self._assets_blocked:
             await self._block_assets(True)
 
     # ------------------------------------------------------------------
@@ -622,8 +638,19 @@ class ThinkificDriver:
             try:
                 await self.page.goto(url, wait_until="domcontentloaded",
                                      timeout=timeout)
+                # Check if the survey URL redirected to a lesson/module page
+                # (platform redirects away from completed surveys)
+                final_url = self.page.url
+                if "/surveys/" in url and "/surveys/" not in final_url:
+                    # Survey URL redirected away - survey is already complete on platform
+                    self.log(f"Survey redirect detected: {url} -> {final_url} (survey already complete)")
+                    await self._update_asset_blocking_for_url(final_url)
+                    await self._pass_challenge()
+                    return final_url
+                # Update asset blocking based on new URL
+                await self._update_asset_blocking_for_url(final_url)
                 await self._pass_challenge()
-                return self.page.url
+                return final_url
             except Exception as exc:  # noqa: BLE001
                 last = exc
                 self.log(f"navigation failed ({attempt + 1}/{tries}): {exc}")
@@ -680,6 +707,7 @@ class ThinkificDriver:
                                   timeout=self.timeout_ms)
             except Exception:
                 return
+            await self._update_asset_blocking_for_url(page.url)
             await asyncio.sleep(10000/1000)
         if not await self._is_challenged(page):
             return
@@ -1206,6 +1234,8 @@ class ThinkificDriver:
                 await self.page.wait_for_function(
                     """(id) => location.pathname.indexOf(id) >= 0""",
                     arg=item.ident, timeout=8000)
+                # Update asset blocking for new URL after in-app navigation
+                await self._update_asset_blocking_for_url(self.page.url)
                 return True
             except Exception:
                 self._fast_nav_ready = False
