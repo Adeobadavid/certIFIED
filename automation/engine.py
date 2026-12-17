@@ -156,16 +156,39 @@ class Engine:
             return {"ok": True}
 
     def _reusable_participants(self, count: int) -> list[dict]:
-        """Participants with an existing account who NEVER got a certificate
-        in ANY session - most recently seen first."""
-        rows = self.db.query(
-            "SELECT DISTINCT p.* FROM participants p"
-            " JOIN sessions s ON s.participant_id = p.id"
-            " WHERE NOT EXISTS (SELECT 1 FROM certificates c"
-            "                 JOIN sessions s2 ON s2.session_id = c.session_id"
-            "                 WHERE s2.participant_id = p.id)"
-            " AND p.email IS NOT NULL AND p.email <> ''"
-            " ORDER BY s.rowid DESC LIMIT ?", (count,))
+        """Participants with an existing account who NEVER got a certificate.
+        
+        Priority order:
+        1. Sessions that logged in (past register_or_login) but didn't finish - 
+           ordered by furthest stage reached (furthest first)
+        2. Sessions that never got past registration
+        """
+        rows = self.db.query("""
+            SELECT DISTINCT p.*, 
+                MAX(CASE WHEN json_extract(stage_trace, '$[*].name') LIKE '%certificate%' 
+                     THEN 5
+                     WHEN json_extract(stage_trace, '$[*].name') LIKE '%survey%' 
+                     THEN 4
+                     WHEN json_extract(stage_trace, '$[*].name') LIKE '%assessment%' 
+                     THEN 3
+                     WHEN json_extract(stage_trace, '$[*].name') LIKE '%complete_lesson%' 
+                     THEN 2
+                     WHEN json_extract(stage_trace, '$[*].name') LIKE '%enter_course%' 
+                     THEN 1
+                     ELSE 0 END) as max_stage,
+                MAX(s.rowid) as last_rowid
+            FROM participants p
+            JOIN sessions s ON s.participant_id = p.id
+            WHERE NOT EXISTS (
+                SELECT 1 FROM certificates c
+                JOIN sessions s2 ON s2.session_id = c.session_id
+                WHERE s2.participant_id = p.id
+            )
+            AND p.email IS NOT NULL AND p.email <> ''
+            GROUP BY p.id
+            ORDER BY max_stage DESC, last_rowid DESC
+            LIMIT ?
+        """, (count,))
         return rows
 
     # ------------------------------------------------------------------

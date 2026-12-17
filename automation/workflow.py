@@ -803,6 +803,15 @@ class CourseWorkflow:
                                 force_reopen.add(ident)
                                 await goto_item(item)
                                 continue
+                            # Also check if we're on a module page that immediately redirects back
+                            current_kind2, current_ident2 = parse_kind(driver.page.url or "")
+                            if current_kind2 == "survey" and current_ident2 == ident:
+                                self.db.log(f"Survey bounce detected (delayed) for {ident} - "
+                                            f"re-processing", session_id=sid)
+                                self.item_results.pop(ident, None)
+                                force_reopen.add(ident)
+                                await goto_item(item)
+                                continue
 
             if finished or not self.items:
                 break
