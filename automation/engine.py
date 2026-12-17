@@ -163,30 +163,40 @@ class Engine:
            ordered by furthest stage reached (furthest first)
         2. Sessions that never got past registration
         """
+        # Use a simpler approach: find max stage per participant via stage_trace
+        # SQLite JSON1 extension: use json_each to iterate array elements
         rows = self.db.query("""
-            SELECT DISTINCT p.*, 
-                MAX(CASE WHEN json_extract(stage_trace, '$[*].name') LIKE '%certificate%' 
-                     THEN 5
-                     WHEN json_extract(stage_trace, '$[*].name') LIKE '%survey%' 
-                     THEN 4
-                     WHEN json_extract(stage_trace, '$[*].name') LIKE '%assessment%' 
-                     THEN 3
-                     WHEN json_extract(stage_trace, '$[*].name') LIKE '%complete_lesson%' 
-                     THEN 2
-                     WHEN json_extract(stage_trace, '$[*].name') LIKE '%enter_course%' 
-                     THEN 1
-                     ELSE 0 END) as max_stage,
-                MAX(s.rowid) as last_rowid
+            WITH participant_stages AS (
+                SELECT s.participant_id, s.rowid as session_rowid,
+                       json_each.value->>'$.name' as stage_name
+                FROM sessions s, json_each(s.stage_trace)
+                WHERE s.participant_id IS NOT NULL
+            ),
+            participant_max_stage AS (
+                SELECT participant_id, 
+                       MAX(session_rowid) as last_rowid,
+                       MAX(CASE 
+                           WHEN stage_name LIKE '%certificate%' THEN 5
+                           WHEN stage_name LIKE '%survey%' THEN 4
+                           WHEN stage_name LIKE '%assessment%' THEN 3
+                           WHEN stage_name LIKE '%complete_lesson%' THEN 2
+                           WHEN stage_name LIKE '%enter_course%' THEN 1
+                           WHEN stage_name LIKE '%register_or_login%' THEN 1
+                           ELSE 0 
+                       END) as max_stage
+                FROM participant_stages
+                GROUP BY participant_id
+            )
+            SELECT DISTINCT p.*, pms.max_stage, pms.last_rowid
             FROM participants p
-            JOIN sessions s ON s.participant_id = p.id
+            JOIN participant_max_stage pms ON pms.participant_id = p.id
             WHERE NOT EXISTS (
                 SELECT 1 FROM certificates c
                 JOIN sessions s2 ON s2.session_id = c.session_id
                 WHERE s2.participant_id = p.id
             )
             AND p.email IS NOT NULL AND p.email <> ''
-            GROUP BY p.id
-            ORDER BY max_stage DESC, last_rowid DESC
+            ORDER BY pms.max_stage DESC, pms.last_rowid DESC
             LIMIT ?
         """, (count,))
         return rows

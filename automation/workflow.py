@@ -418,6 +418,16 @@ class CourseWorkflow:
             if not used_fast:
                 await driver.goto(item.url)
             await driver.wait_content(timeout=8000)
+            # SURVEY REDIRECT CHECK: if we tried to go to a survey URL but the
+            # platform redirected to a lesson/module, the survey is already done.
+            if item.kind == "survey":
+                current_kind, current_ident = parse_kind(driver.page.url or "")
+                if current_kind != "survey" or current_ident != item.ident:
+                    self.db.log(f"Survey {item.ident} redirected to {current_kind}/{current_ident} - treating as complete", session_id=sid)
+                    self.item_results[item.ident] = Outcome(True, "survey redirected - already complete on platform")
+                    tried.add(item.ident)
+                    force_reopen.discard(item.ident)
+                    return
 
         # not standing on an item yet (fresh login): jump straight to
         # the first incomplete item - use fast navigation when ready
@@ -427,6 +437,14 @@ class CourseWorkflow:
                 used_fast = await driver.open_item(nxt0)
                 if not used_fast:
                     await driver.goto(nxt0.url)
+                    # Check for survey redirect after navigation
+                    if nxt0.kind == "survey":
+                        current_kind, current_ident = parse_kind(driver.page.url or "")
+                        if current_kind != "survey" or current_ident != nxt0.ident:
+                            self.db.log(f"Survey {nxt0.ident} redirected to {current_kind}/{current_ident} - treating as complete", session_id=sid)
+                            self.item_results[nxt0.ident] = Outcome(True, "survey redirected - already complete on platform")
+                            tried.add(nxt0.ident)
+                            force_reopen.discard(nxt0.ident)
             else:
                 await driver.goto(PLAYER)
             await asyncio.sleep(300 / 1000)

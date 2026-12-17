@@ -573,6 +573,37 @@ class ThinkificDriver:
         self.items: list[LessonItem] = []
         self._fast_nav_ready = False
         self._last_confirm_err = ""
+        self._assets_blocked = False
+
+    # ------------------------------------------------------------------
+    # asset blocking control
+    # ------------------------------------------------------------------
+    async def _block_assets(self, block: bool = True) -> None:
+        """Enable/disable asset blocking via route interception.
+        
+        When enabled, blocks images, fonts, stylesheets, media.
+        When disabled, allows all assets through.
+        """
+        if block and not self._assets_blocked:
+            # Block images, fonts, stylesheets, media
+            await self.page.route("**/*", lambda route: route.abort() 
+                if route.request.resource_type in {"image", "font", "stylesheet", "media", "other"} 
+                else route.continue_())
+            self._assets_blocked = True
+        elif not block and self._assets_blocked:
+            # Unblock everything
+            await self.page.unroute("**/*")
+            self._assets_blocked = False
+
+    async def _ensure_assets_unblocked(self) -> None:
+        """Ensure assets are unblocked (for certificate pages)."""
+        if self._assets_blocked:
+            await self._block_assets(False)
+
+    async def _ensure_assets_blocked(self) -> None:
+        """Ensure assets are blocked (for regular course pages)."""
+        if not self._assets_blocked:
+            await self._block_assets(True)
 
     # ------------------------------------------------------------------
     # low level navigation
@@ -2147,6 +2178,40 @@ class ThinkificDriver:
                                      "required": expected_total,
                                      "counter_done": max(last_done, answered),
                                      "counter_total": expected_total})
+            
+            # BOUNCE CHECK DURING SURVEY: after each CONFIRM, check if we got
+            # redirected away from the survey (e.g., "get to know you" bouncing)
+            current_kind, current_ident = parse_kind(self.page.url or "")
+            if current_kind == "survey" and current_ident == ident:
+                # Still on the same survey - good, continue
+                pass
+            elif current_kind == "survey" and current_ident != ident:
+                # Redirected to a DIFFERENT survey - bounce detected!
+                self.log(f"Survey bounce detected: redirected from {ident} to {current_ident} - re-navigating")
+                await self.goto(item.url)
+                await asyncio.sleep(1)
+                frame, state = await self._survey_target()
+                if not state or (not state.get("choices")
+                                 and not state.get("hasTextarea")
+                                 and not state.get("selects")
+                                 and not state.get("hasInput")):
+                    self.log(f"Survey {item.ident} widget not found after bounce recovery")
+                    break
+                continue
+            else:
+                # Redirected away from survey entirely (module page, etc.)
+                self.log(f"Survey {ident} bounced away from survey page - re-navigating")
+                await self.goto(item.url)
+                await asyncio.sleep(1)
+                frame, state = await self._survey_target()
+                if not state or (not state.get("choices")
+                                 and not state.get("hasTextarea")
+                                 and not state.get("selects")
+                                 and not state.get("hasInput")):
+                    self.log(f"Survey {item.ident} widget not found after bounce recovery")
+                    break
+                continue
+            
             # re-acquire the LIVE widget: after an Ember re-render the
             # old frame stays detached and keeps serving the stale page
             frame, state = await self._survey_target()
@@ -2489,6 +2554,8 @@ class ThinkificDriver:
         widens to any element whose text or href says certificate.
         """
         from .certificate import is_issuer_record
+        # Ensure assets are UNBLOCKED for certificate capture (images needed for artwork)
+        await self._ensure_assets_unblocked()
         if "/courses/take/" not in (self.page.url or ""):
             await self.goto(PLAYER)
             await self.wait_content(timeout=25000)
@@ -2527,6 +2594,7 @@ class ThinkificDriver:
         if not cta:
             body = await self.body_text()
             self.log(f"GET YOUR CERTIFICATE not found. Body head: {body[:500]}")
+            await self._ensure_assets_blocked()
             return Outcome(False, "GET YOUR CERTIFICATE not found",
                            {"body_head": body[:500]})
         before = len(self.page.context.pages)
@@ -2594,6 +2662,7 @@ class ThinkificDriver:
                         re.I)).first
                 await link.click(timeout=5000)
         except Exception as exc:
+            await self._ensure_assets_blocked()
             return Outcome(False, f"certificate button click failed: {exc}")
         await asyncio.sleep(1200/1000)
         pages = self.page.context.pages
@@ -2713,6 +2782,7 @@ class ThinkificDriver:
                 break
             await asyncio.sleep(500/1000)
         if chosen is None:
+            await self._ensure_assets_blocked()
             return Outcome(False, "certificate never rendered on any page",
                            {"url": target.url})
         target = chosen
@@ -2732,6 +2802,7 @@ class ThinkificDriver:
                         if box:
                             shot = await element.screenshot(timeout=5000)
                             await handle.dispose()
+                            await self._ensure_assets_blocked()
                             return Outcome(
                                 True, "Verified issuer certificate captured",
                                 {"_image": shot,
@@ -2765,6 +2836,9 @@ class ThinkificDriver:
             vh = int(details.get("height") or vh)
         except Exception:
             pass
+        finally:
+            # Re-block assets for subsequent course navigation
+            await self._ensure_assets_blocked()
         return Outcome(True, "certificate page captured",
                        {"_image": shot, "width": vw, "height": vh,
                         "selector": details.get("selector", "page-viewport"),

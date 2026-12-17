@@ -1,7 +1,7 @@
 {
   "server": {
     "host": "127.0.0.1",
-    "port": 8766
+    "port": 8767
   },
   "course": {
     "url": "https://msmehub.org/youthempoweredng/",
@@ -12,7 +12,7 @@
     "assist_extension": false,
     "cloak_browser": true,
     "browser_engine": "seleniumbase",
-    "block_assets": true,
+    "block_assets": false,
     "clear_cache_per_loop": false,
     "lesson_workers": 3,
     "max_lessons_per_session": 80,
