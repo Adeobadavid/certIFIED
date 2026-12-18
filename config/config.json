@@ -38,7 +38,18 @@
     "prewarm_on_start": true,
     "ip_check_url": "https://api.ipify.org?format=json",
     "profiles": [],
-    "proxy_pool": []
+    "proxy_pool": [
+      "http://145.220.227.27:1080",
+      "http://159.203.61.169:3128",
+      "http://36.50.56.237:8080",
+      "http://85.92.127.42:999",
+      "http://177.53.155.25:999",
+      "http://194.182.178.90:3128",
+      "http://202.58.77.73:800",
+      "http://190.109.126.24:1010",
+      "http://206.84.38.164:3128",
+      "http://157.230.219.85:8118"
+    ]
   },
   "surveys": {
     "how_did_you_hear_about_us": "Adebayo John",

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 
 from flask import Flask, jsonify, request, send_from_directory
 
@@ -82,6 +83,25 @@ def create_app() -> Flask:
     seed_used_names([r["full_name"]
                      for r in db.query("SELECT full_name FROM participants")])
     engine = Engine(config, db)
+
+    # Free-proxy pool: when empty at boot, scrape + health-check the
+    # public lists in the background so parallel workers get distinct
+    # egress IPs without anyone editing config by hand.
+    if not engine.vpn.proxy_pool:
+        def _auto_refresh_proxies() -> None:
+            try:
+                from automation.proxies import refresh_pool
+                rows = refresh_pool(want=15)
+                if rows:
+                    engine.vpn.proxy_pool = [r["proxy"] for r in rows]
+                    cfg = load_config()
+                    cfg.setdefault("vpn", {})["proxy_pool"] = \
+                        engine.vpn.proxy_pool
+                    save_config(cfg)
+            except Exception:
+                pass
+        threading.Thread(target=_auto_refresh_proxies,
+                         daemon=True).start()
     app = Flask(__name__, static_folder=None)
     app.config["JSON_SORT_KEYS"] = False
 
@@ -230,6 +250,19 @@ def create_app() -> Flask:
     @app.post("/api/vpn/switch")
     def api_vpn_switch():
         return jsonify(engine.vpn.switch())
+
+    @app.post("/api/vpn/refresh_proxies")
+    def api_vpn_refresh_proxies():
+        """Re-scrape the free proxy lists, health-check every entry and
+        make the live, distinct-IP survivors the new pool."""
+        from automation.proxies import refresh_pool
+        want = int(request.args.get("want", 15))
+        rows = refresh_pool(want=want)
+        engine.vpn.proxy_pool = [r["proxy"] for r in rows]
+        cfg = load_config()
+        cfg.setdefault("vpn", {})["proxy_pool"] = engine.vpn.proxy_pool
+        save_config(cfg)
+        return jsonify(rows)
 
     @app.get("/api/credentials")
     def api_credentials():
