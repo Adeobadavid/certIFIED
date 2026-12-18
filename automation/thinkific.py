@@ -2676,21 +2676,27 @@ class ThinkificDriver:
         # so poll for the CTA instead of a fixed wait
         cta = None
         try:
-            st = await self.page.evaluate(PAGE_STATE_JS)
-            if st and st.get("course_done") and st.get("has_continue"):
-                self.log("Congratulations page: pressing COMPLETE & CONTINUE")
-                await self._click_continue()
-                # Wait much longer for completion page to load and CTA to appear
-                for _ in range(30):
-                    await asyncio.sleep(2000/1000)
-                    cta = await self.page.evaluate(CERT_CTA_JS)
-                    if cta:
-                        self.log(f"Found certificate CTA: {cta.get('text', '')[:50]}")
-                        break
-                if not cta:
-                    self.log("CTA not found after polling, trying completion page...")
+            # CTA FIRST: at 100% the button is already on screen - click
+            # it and snip immediately instead of pausing around on the
+            # congratulations screen or polling the completion page.
+            cta = await self.page.evaluate(CERT_CTA_JS)
+            if cta:
+                self.log(f"Certificate CTA visible - going for it now: "
+                        f"{(cta.get('text') or '')[:50]!r}")
             else:
-                cta = await self.page.evaluate(CERT_CTA_JS)
+                st = await self.page.evaluate(PAGE_STATE_JS)
+                if st and st.get("course_done") and st.get("has_continue"):
+                    self.log("Congratulations page: pressing COMPLETE & CONTINUE")
+                    await self._click_continue()
+                    # Wait much longer for completion page to load and CTA to appear
+                    for _ in range(30):
+                        await asyncio.sleep(2000/1000)
+                        cta = await self.page.evaluate(CERT_CTA_JS)
+                        if cta:
+                            self.log(f"Found certificate CTA: {cta.get('text', '')[:50]}")
+                            break
+                    if not cta:
+                        self.log("CTA not found after polling, trying completion page...")
         except Exception:
             try:
                 cta = await self.page.evaluate(CERT_CTA_JS)

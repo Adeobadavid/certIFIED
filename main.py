@@ -48,6 +48,31 @@ def bounded_int(value, default: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(parsed, maximum))
 
 
+_ML_PIPELINE = None
+_ML_TRIED = False
+
+
+def get_ml_pipeline():
+    """Lazily load the trained ML pipeline (models/cert_ml_pipeline.pkl).
+
+    The pipeline is OPTIONAL everywhere: when the model file is missing
+    the automation keeps running on its rules + learned-answer memory.
+    """
+    global _ML_PIPELINE, _ML_TRIED
+    if not _ML_TRIED:
+        _ML_TRIED = True
+        try:
+            from automation.ml_pipeline import CertMLPipeline
+            pipeline = CertMLPipeline()
+            if pipeline.load_models():
+                _ML_PIPELINE = pipeline
+            else:
+                _ML_PIPELINE = None
+        except Exception:
+            _ML_PIPELINE = None
+    return _ML_PIPELINE
+
+
 def create_app() -> Flask:
     config = load_config()
     db = Database(config.get("database", {}).get("path"))
@@ -181,6 +206,102 @@ def create_app() -> Flask:
             else:
                 cert["url"] = None
         return jsonify(certs)
+
+    @app.get("/api/ml")
+    def api_ml():
+        """ML model status: is the trained pipeline loaded, and how
+        well does it predict (scores stored at training time)."""
+        pipeline = get_ml_pipeline()
+        if pipeline is None or pipeline.success_predictor is None:
+            return jsonify({"loaded": False,
+                            "hint": "run python train_ml.py to train"})
+        return jsonify({
+            "loaded": True,
+            "model_file": "models/cert_ml_pipeline.pkl",
+            "scores": getattr(pipeline, "scores", {}) or {},
+        })
+
+    @app.get("/api/credentials")
+    def api_credentials():
+        """The credential label sheet: every account with a label.
+
+        captured = the history shows a certificate (table row, stored
+        path, or a certificate/finalize stage that went ok) - those
+        credentials are NEVER reused first; only never-captured
+        credentials are re-used.
+        """
+        rows = engine.db.query("""
+            SELECT p.id, p.full_name, p.email, p.created_at,
+                   (SELECT COUNT(*) FROM sessions s
+                     WHERE s.participant_id = p.id) AS sessions,
+                   (SELECT COUNT(*) FROM certificates c
+                     JOIN sessions s2 ON s2.session_id = c.session_id
+                     WHERE s2.participant_id = p.id) AS cert_rows,
+                   (SELECT MAX(CASE
+                       WHEN s.certificate_path IS NOT NULL
+                        AND s.certificate_path <> '' THEN 1
+                       WHEN s.stage_trace LIKE
+                            '%"name": "certificate", "status": "ok"%'
+                            THEN 1
+                       WHEN s.stage_trace LIKE
+                            '%"name": "finalize", "status": "ok"%'
+                            THEN 1
+                       ELSE 0 END)
+                     FROM sessions s
+                     WHERE s.participant_id = p.id) AS captured_hist,
+                   (SELECT s2.stage_trace FROM sessions s2
+                     WHERE s2.participant_id = p.id
+                       AND s2.rowid = (SELECT MAX(rowid) FROM sessions s3
+                                       WHERE s3.participant_id = p.id)
+                   ) AS last_trace
+            FROM participants p
+            WHERE p.email IS NOT NULL AND p.email <> ''
+            ORDER BY captured_hist ASC, sessions DESC, p.id ASC
+        """)
+        out = []
+        for r in rows:
+            captured = bool(r["cert_rows"]) or bool(r["captured_hist"])
+            if captured:
+                label = "captured"
+            elif r["sessions"]:
+                label = "in progress"
+            else:
+                label = "unused"
+            out.append({
+                "id": r["id"],
+                "full_name": r["full_name"],
+                "email": r["email"],
+                "created_at": r["created_at"],
+                "sessions": r["sessions"],
+                "certificates": r["cert_rows"],
+                "captured": captured,
+                "label": label,
+                "reuse": not captured,
+                "ml_success": None,
+                "ml_confidence": None,
+            })
+        pipeline = get_ml_pipeline()
+        if pipeline is not None:
+            for r, o in zip(rows, out):
+                trace = r["last_trace"]
+                if not trace:
+                    continue
+                try:
+                    stages = json.loads(trace)
+                except Exception:
+                    continue
+                if not stages:
+                    continue
+                last = stages[-1]
+                feats = pipeline._extract_stage_features(
+                    last, last.get("name", ""))
+                try:
+                    ok, conf = pipeline.predict_success(feats)
+                    o["ml_success"] = bool(ok)
+                    o["ml_confidence"] = round(conf, 2)
+                except Exception:
+                    pass
+        return jsonify(out)
 
     # ------------------------------------------------------------------
     # session diagnostics & learning

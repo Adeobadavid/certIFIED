@@ -8,7 +8,7 @@
 </head>
 <body>
   <aside class="rail"><div class="wordmark"><b aria-hidden="true">C</b>CertIFIED</div>
-    <nav class="tabs" aria-label="Workspace navigation"><button class="tab active" data-tab="overview" aria-controls="tab-overview" aria-current="page"><i aria-hidden="true">&#9638;</i>Overview</button><button class="tab" data-tab="sessions" aria-controls="tab-sessions"><i aria-hidden="true">&#8801;</i>Sessions</button><button class="tab" data-tab="logs" aria-controls="tab-logs"><i aria-hidden="true">&#8779;</i>Activity logs</button><button class="tab" data-tab="errors" aria-controls="tab-errors"><i aria-hidden="true">!</i>Errors</button><button class="tab" data-tab="certificates" aria-controls="tab-certificates"><i aria-hidden="true">&#9671;</i>Certificates</button><button class="tab" data-tab="config" aria-controls="tab-config"><i aria-hidden="true">&#9881;</i>Configuration</button><button class="tab" data-tab="baseline" aria-controls="tab-baseline"><i aria-hidden="true">&#8961;</i>Workflow baseline</button><button class="tab" data-tab="exports" aria-controls="tab-exports"><i aria-hidden="true">&#8599;</i>Exports</button></nav>
+    <nav class="tabs" aria-label="Workspace navigation"><button class="tab active" data-tab="overview" aria-controls="tab-overview" aria-current="page"><i aria-hidden="true">&#9638;</i>Overview</button><button class="tab" data-tab="sessions" aria-controls="tab-sessions"><i aria-hidden="true">&#8801;</i>Sessions</button><button class="tab" data-tab="logs" aria-controls="tab-logs"><i aria-hidden="true">&#8779;</i>Activity logs</button><button class="tab" data-tab="errors" aria-controls="tab-errors"><i aria-hidden="true">!</i>Errors</button><button class="tab" data-tab="certificates" aria-controls="tab-certificates"><i aria-hidden="true">&#9671;</i>Certificates</button><button class="tab" data-tab="credentials" aria-controls="tab-credentials"><i aria-hidden="true">&#9733;</i>Credentials</button><button class="tab" data-tab="config" aria-controls="tab-config"><i aria-hidden="true">&#9881;</i>Configuration</button><button class="tab" data-tab="baseline" aria-controls="tab-baseline"><i aria-hidden="true">&#8961;</i>Workflow baseline</button><button class="tab" data-tab="exports" aria-controls="tab-exports"><i aria-hidden="true">&#8599;</i>Exports</button></nav>
     <a class="course-link" href="https://msmehub.org/youthempoweredng/" target="_blank" rel="noopener">Course site &#8599;</a></aside>
   <main><header class="workspace-head"><div><p>Workspace / <span id="crumb">Overview</span></p>
     <h1 id="page-title">Session overview</h1></div><div class="topbar-status"><span id="engine-pill" class="pill pill-idle">idle</span><span id="pw-pill" class="pill">playwright</span></div></header>
@@ -105,6 +105,19 @@
           <span class="muted" id="cert-count"></span>
         </div>
         <div class="gallery" id="gallery"></div>
+      </div>
+    </section>
+
+    <section id="tab-credentials" class="tab-panel">
+      <div class="card table-wrap">
+        <div class="panel-head">
+          <h2>Credential labels</h2>
+          <span class="muted" id="cred-count"></span>
+        </div>
+        <table id="credentials-table">
+          <thead><tr><th>Name</th><th>Email</th><th>Label</th><th>Loops</th><th>Certs</th><th>Reuse first?</th><th>ML predicts</th></tr></thead>
+          <tbody></tbody>
+        </table>
       </div>
     </section>
 

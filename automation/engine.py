@@ -195,6 +195,20 @@ class Engine:
                 JOIN sessions s2 ON s2.session_id = c.session_id
                 WHERE s2.participant_id = p.id
             )
+            /* HISTORY TRUTH: a certificate row can be deleted later, but
+               the session history remembers it - any loop whose trace
+               captured a certificate (or saved evidence) disqualifies
+               the credential from reuse. */
+            AND NOT EXISTS (
+                SELECT 1 FROM sessions s3
+                WHERE s3.participant_id = p.id
+                  AND ((s3.certificate_path IS NOT NULL
+                        AND s3.certificate_path <> '')
+                       OR s3.stage_trace LIKE
+                          '%"name": "certificate", "status": "ok"%'
+                       OR s3.stage_trace LIKE
+                          '%"name": "finalize", "status": "ok"%')
+            )
             AND p.email IS NOT NULL AND p.email <> ''
             ORDER BY pms.max_stage DESC, pms.last_rowid DESC
             LIMIT ?

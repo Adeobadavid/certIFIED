@@ -306,6 +306,39 @@ async function refreshCertificates() {
         { meta: card.querySelector(".cert-info").textContent.trim() })));
 }
 
+/* ---------------------------- credentials --------------------------- */
+async function refreshCredentials() {
+  let rows;
+  try { rows = await api("/api/credentials"); } catch { return; }
+  const tbody = $("#credentials-table tbody");
+  const count = $("#cred-count");
+  if (count) {
+    const captured = rows.filter((r) => r.captured).length;
+    count.textContent =
+      `${rows.length} credentials · ${captured} captured · ${rows.length - captured} never captured`;
+  }
+  if (!tbody) return;
+  if (!rows.length) {
+    tbody.innerHTML =
+      '<tr><td colspan="7" class="empty-note">No credentials yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map((r) => `
+    <tr>
+      <td>${esc(r.full_name || "—")}</td>
+      <td class="muted">${esc(r.email || "")}</td>
+      <td><span class="status-badge status-${r.captured ? "completed" : "pending"}">${esc(r.label)}</span></td>
+      <td>${r.sessions}</td>
+      <td>${r.certificates}</td>
+      <td>${r.reuse ? "yes" : "no"}</td>
+      <td>${r.ml_success === null || r.ml_success === undefined
+        ? "—"
+        : (r.ml_success ? "yes" : "no") +
+          (r.ml_confidence === null || r.ml_confidence === undefined
+            ? "" : ` (${r.ml_confidence})`)}</td>
+    </tr>`).join("");
+}
+
 async function openCertByPath(absPath) {
   // Build a served URL for a certificate stored under certificates/
   const marker = "certificates";
@@ -457,6 +490,7 @@ $$(".tab").forEach((tab) => tab.addEventListener("click", () => {
   if (tab.dataset.tab === "logs") refreshLogs();
   if (tab.dataset.tab === "errors") refreshErrors();
   if (tab.dataset.tab === "certificates") refreshCertificates();
+  if (tab.dataset.tab === "credentials") refreshCredentials();
   if (tab.dataset.tab === "baseline") loadBaseline();
   if (tab.dataset.tab === "config") loadConfigForm();
 }));
@@ -537,6 +571,7 @@ async function boot() {
   await refreshLogs();
   await refreshErrors();
   await refreshCertificates();
+  await refreshCredentials();
   setInterval(refreshStatus, 3000);
 }
 boot();
