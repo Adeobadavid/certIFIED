@@ -14,10 +14,28 @@ the relief valve - nothing else about the automation changes.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import time
 import urllib.request
+
+WARP_CLI_CANDIDATES = (
+    r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe",
+    r"C:\Program Files (x86)\Cloudflare\Cloudflare WARP\warp-cli.exe",
+    r"C:\Program Files\WARP\warp-cli.exe",
+)
+
+
+def find_warp_cli() -> str | None:
+    """warp-cli ships OUTSIDE PATH on Windows; look where WARP installs."""
+    cli = shutil.which("warp-cli")
+    if cli:
+        return cli
+    for cand in WARP_CLI_CANDIDATES:
+        if os.path.exists(cand):
+            return cand
+    return None
 
 
 class VpnManager:
@@ -56,10 +74,13 @@ class VpnManager:
         if self._discovered is not None:
             return self._discovered
         out: list[dict] = []
-        if shutil.which("warp-cli"):
+        cli = find_warp_cli()
+        if cli:
             out.append({"name": "warp",
-                        "connect": ["warp-cli", "connect"],
-                        "disconnect": ["warp-cli", "disconnect"]})
+                        "connect": [cli, "connect"],
+                        "disconnect": [cli, "disconnect"],
+                        # best-effort first-run registration
+                        "pre": [[cli, "registration", "new"]]})
         try:
             res = subprocess.run(["rasdial"], capture_output=True,
                                  text=True, timeout=10)
@@ -111,6 +132,25 @@ class VpnManager:
         prof = profiles[idx]
         ip_before = self.ip or self.public_ip()
         self.ip = ip_before
+        if prof.get("name") == self.current:
+            # the same profile came round again: toggle it OFF so the
+            # egress rotates between the VPN IP and the raw ISP IP
+            ok = self._run(prof.get("disconnect"))
+            self.current = None
+            new_ip = ip_before
+            for _ in range(10):
+                new_ip = self.public_ip() or ip_before
+                if new_ip != ip_before:
+                    break
+                time.sleep(2)
+            self.switches += 1
+            self.last_switch = {"ok": ok, "profile": None,
+                                "ip_before": ip_before, "ip_after": new_ip,
+                                "toggled": "off"}
+            self.log(f"VPN toggled OFF: {ip_before} -> {new_ip}")
+            return self.last_switch
+        for pre in (prof.get("pre") or []):
+            self._run(pre)
         ok = self._run(prof.get("connect"))
         new_ip = ip_before
         for _ in range(10):
