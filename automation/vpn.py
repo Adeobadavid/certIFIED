@@ -47,6 +47,9 @@ class VpnManager:
         cfg = (config or {}).get("vpn") or {}
         self.enabled = bool(cfg.get("enabled", True))
         self.switch_on_block = bool(cfg.get("switch_on_block", True))
+        # Prewarm: start sessions on the VPN egress so the signup pages
+        # (the most-blocked ones) never meet a flagged raw IP
+        self.prewarm = bool(cfg.get("prewarm_on_start", True))
         self.ip_check_url = cfg.get(
             "ip_check_url", "https://api.ipify.org?format=json")
         self._profiles = [dict(p) for p in (cfg.get("profiles") or [])]
@@ -144,6 +147,7 @@ class VpnManager:
                     break
                 time.sleep(2)
             self.switches += 1
+            self.ip = new_ip
             self.last_switch = {"ok": ok, "profile": None,
                                 "ip_before": ip_before, "ip_after": new_ip,
                                 "toggled": "off"}
@@ -160,6 +164,7 @@ class VpnManager:
             time.sleep(2)
         self.current = prof.get("name")
         self.switches += 1
+        self.ip = new_ip
         self.last_switch = {"ok": ok, "profile": self.current,
                             "ip_before": ip_before, "ip_after": new_ip}
         self.log(f"VPN switch -> {self.current}: {ip_before} -> {new_ip} "
@@ -169,6 +174,7 @@ class VpnManager:
     def status(self) -> dict:
         return {"enabled": self.enabled,
                 "switch_on_block": self.switch_on_block,
+                "prewarm": self.prewarm,
                 "configured_profiles": [p.get("name") for p in self._profiles],
                 "discovered_profiles": [p.get("name") for p in self.discover()],
                 "current": self.current,

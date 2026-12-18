@@ -203,7 +203,8 @@ class BrowserSession:
     def __init__(self, headless: bool = True, timeout_ms: int = 60000,
                  user_data_dir: str | None = None, isolated: bool = True,
                  assist_extension: bool = False, cloak: bool = False,
-                 engine: str = "playwright", block_assets: bool = False):
+                 engine: str = "playwright", block_assets: bool = False,
+                 cookies: list | None = None):
         self.headless = headless
         self.timeout_ms = timeout_ms
         self.user_data_dir = user_data_dir
@@ -212,6 +213,9 @@ class BrowserSession:
         self.cloak = cloak and _cloak_launch_async is not None
         self.engine = engine
         self.block_assets = block_assets
+        # Cloudflare clearance cookies replayed into the fresh context:
+        # a known cf_clearance often skips the interstitial entirely
+        self._init_cookies = cookies or None
         self._owns_browser = False
         self.last_cloak_error = ""
         self._cdp_driver = None
@@ -254,9 +258,15 @@ class BrowserSession:
         self.context = await self.browser.new_context(
             viewport={"width": 1366, "height": 900},
             locale="en-NG",
+            timezone_id="Africa/Lagos",
             user_agent=USER_AGENT,
         )
         await self.context.add_init_script(INIT_SCRIPT)
+        if self._init_cookies:
+            try:
+                await self.context.add_cookies(self._init_cookies)
+            except Exception:
+                pass
         self.page = await self.context.new_page()
         try:
             self.context.set_default_timeout(self.timeout_ms)
@@ -367,9 +377,15 @@ class BrowserSession:
             self.context = await self.browser.new_context(
                 viewport={"width": 1366, "height": 900},
                 locale="en-NG",
+                timezone_id="Africa/Lagos",
                 user_agent=USER_AGENT,
             )
             await self.context.add_init_script(INIT_SCRIPT)
+            if self._init_cookies:
+                try:
+                    await self.context.add_cookies(self._init_cookies)
+                except Exception:
+                    pass
             self.context.set_default_timeout(self.timeout_ms)
             if self.block_assets:
                 try:

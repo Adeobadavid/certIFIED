@@ -166,6 +166,22 @@ class CourseWorkflow:
     # ------------------------------------------------------------------
     # stages
     # ------------------------------------------------------------------
+    async def _save_cf_cookies(self) -> None:
+        """Store this participant's Cloudflare clearance cookies so the
+        NEXT loop of the same account replays them and usually skips the
+        interstitial altogether."""
+        try:
+            pid = (self.session or {}).get("participant_id")
+            if not pid or self.browser is None:
+                return
+            cookies = await self.browser.page.context.cookies()
+            keep = [c for c in cookies
+                    if "msmehub.org" in (c.get("domain") or "")]
+            if keep:
+                self.db.save_cf_cookies(pid, _json(keep))
+        except Exception:
+            pass
+
     async def stage_register_or_login(self) -> StageResult:
         # Reused sessions: try sign-in first; if that fails (account never
         # fully created), fall back to register. New accounts use normal flow.
@@ -176,6 +192,7 @@ class CourseWorkflow:
         else:
             out = await self.driver.authenticate(self.participant)
         if out.ok:
+            await self._save_cf_cookies()
             return StageResult("register_or_login", "ok", out.detail,
                                observations=out.data)
         return StageResult("register_or_login", "failed", out.detail,
@@ -1134,6 +1151,7 @@ class CourseWorkflow:
     async def stage_certificate(self) -> StageResult:
         out = await self.driver.capture_certificate((self.participant or {}).get("full_name") or "")
         if out.ok:
+            await self._save_cf_cookies()
             return StageResult("certificate", "ok", out.detail,
                               observations=out.data)
         return StageResult("certificate", "failed", out.detail,

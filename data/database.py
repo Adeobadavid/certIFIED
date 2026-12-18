@@ -161,6 +161,9 @@ class Database:
             if cols and "survey_json" not in cols:
                 conn.execute(
                     "ALTER TABLE participants ADD COLUMN survey_json TEXT")
+            if cols and "cf_cookies" not in cols:
+                conn.execute(
+                    "ALTER TABLE participants ADD COLUMN cf_cookies TEXT")
             # Lightweight migration: mark sessions that re-use an existing
             # account (the reuse-first queueing path needs this flag).
             cols = {r["name"] for r in
@@ -289,6 +292,18 @@ class Database:
     def get_participant(self, participant_id: int) -> dict | None:
         rows = self.query("SELECT * FROM participants WHERE id = ?", (participant_id,))
         return rows[0] if rows else None
+
+    def save_cf_cookies(self, participant_id: int, value: str) -> None:
+        """Store the Cloudflare clearance cookies of one participant so
+        the next loop of the same account replays them and often skips
+        the interstitial entirely."""
+        self.execute("UPDATE participants SET cf_cookies = ? WHERE id = ?",
+                     (value, participant_id))
+
+    def get_cf_cookies(self, participant_id: int) -> str | None:
+        rows = self.query("SELECT cf_cookies FROM participants WHERE id = ?",
+                          (participant_id,))
+        return rows[0]["cf_cookies"] if rows else None
 
     # ------------------------------------------------------------------
     # sessions

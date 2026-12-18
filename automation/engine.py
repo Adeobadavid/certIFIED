@@ -415,7 +415,8 @@ class Engine:
             self.db.log("Batch finished" if not self._stop.is_set()
                         else "Batch stopped")
 
-    async def _open_browser(self, own_browser: bool = True):
+    async def _open_browser(self, own_browser: bool = True,
+                            cookies: list | None = None):
         from .browser import BrowserSession
         course = self.config.get("course", {})
         browser = BrowserSession(
@@ -426,6 +427,7 @@ class Engine:
             cloak=bool(course.get("cloak_browser", True)),
             engine=str(course.get("browser_engine", "playwright")),
             block_assets=bool(course.get("block_assets", False)),
+            cookies=cookies,
         )
         try:
             await browser.start()
@@ -598,14 +600,31 @@ class Engine:
                               started_at=Database.now())
         self.db.log(f"Session {sid} started", session_id=sid)
         started = time.monotonic()
+        # Prewarm the VPN egress so the most-blocked pages (signup /
+        # sign-in) never meet a flagged raw IP; once switched the
+        # profile persists process-wide and later blocks rotate again.
+        if (self.vpn.enabled and self.vpn.prewarm
+                and self.vpn.current is None):
+            self.vpn.switch()
+        cookies = None
+        if session and session.get("participant_id"):
+            raw = self.db.get_cf_cookies(session["participant_id"])
+            if raw:
+                try:
+                    cookies = json.loads(raw)
+                except Exception:
+                    cookies = None
         browser = None
         try:
             if own_browser:
                 # fresh stealth browser per session, closed in finally:
                 # never reuse a stopped one from self._browser
-                browser = await self._open_browser(own_browser=True)
+                browser = await self._open_browser(own_browser=True,
+                                                   cookies=cookies)
             else:
-                browser = self._browser or await self._open_browser(own_browser=False)
+                browser = (self._browser
+                           or await self._open_browser(own_browser=False,
+                                                      cookies=cookies))
             try:
                 wf = CourseWorkflow(self.config, self.db, self.evidence,
                                    vpn=self.vpn)
