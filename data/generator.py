@@ -12,6 +12,7 @@ repeated within or across batches.
 from __future__ import annotations
 
 import random
+import re
 import string
 import uuid
 from datetime import datetime
@@ -886,6 +887,91 @@ EMAIL_DOMAINS = [
     "yahoo.com", "gmail.com", "outlook.com", "hotmail.com", "mail.ng",
     "ymail.com", "live.com", "aol.com", "icloud.com", "zoho.com",
 ]
+
+# A valid local part: letters/digits joined by . _ - (no spaces, no
+# apostrophes - names like "Ibn Umar" or "Mala'ika" used to leak both).
+EMAIL_RE = re.compile(r"^[a-z0-9]+([._-][a-z0-9]+)*@[a-z0-9.-]+$")
+
+
+def email_is_valid(email: str) -> bool:
+    return bool(EMAIL_RE.match((email or "").strip().lower()))
+
+
+def _slug(part: str) -> str:
+    """Lowercase alphanumerics only: spaces/apostrophes disappear."""
+    return re.sub(r"[^a-z0-9]", "", (part or "").lower())
+
+
+def _email_local(first: str, last: str, style: int) -> str:
+    """Name-derived local part. Six styles so not every address is
+    literally first.last - they all stay recognisable as the name."""
+    f, l = _slug(first), _slug(last)
+    if not f and not l:
+        return "participant"
+    if not l:
+        l = f
+        f = _slug(first)[:1] or "p"
+    if style == 0:
+        return f"{f}.{l}"
+    if style == 1:
+        return f"{f}{l}"
+    if style == 2:
+        return f"{f[:1]}.{l}"
+    if style == 3:
+        return f"{f}-{l}"
+    if style == 4:
+        return f"{l}.{f}"
+    return f"{f}.{l}{random.Random(f + l).randint(1, 99)}"
+
+
+def make_email(first: str, last: str, domain: str,
+               used: set[str] | None = None,
+               style: int | None = None) -> str:
+    """Name-derived address in one of six styles.
+
+    The style comes from a hash of the name, so the pool always shows a
+    MIX (first.last, firstlast, o.last, first-last, last.first,
+    first.lastNN) while every address still reads as the participant's
+    name - and re-picking the same name always yields the same style.
+    """
+    used = used if used is not None else set()
+    if style is None:
+        style = random.Random(f"{first}|{last}").randint(0, 5)
+    local = _email_local(first, last, style)
+    candidate = f"{local}@{domain}"
+    if candidate in used:
+        for n in range(1, 100):
+            candidate = f"{local}{n}@{domain}"
+            if candidate not in used:
+                break
+        else:
+            candidate = (f"{_slug(first)}.{_slug(last)}."
+                         f"{uuid.uuid4().hex[:6]}@{domain}")
+    return candidate
+
+
+def repair_invalid_emails(db) -> int:
+    """Rebuild every invalid local part from the participant's name.
+
+    Style rotates by row id, so repaired emails keep the same mix of
+    styles the generator produces (not all first.last).
+    """
+    rows = db.query("SELECT id, full_name, email FROM participants")
+    used = {r["email"] for r in rows if r["email"]}
+    fixed = 0
+    for r in rows:
+        if email_is_valid(r["email"]):
+            continue
+        parts = (r["full_name"] or "").split()
+        first = parts[0] if parts else ""
+        last = " ".join(parts[1:]) if len(parts) > 1 else (parts[-1] if parts else "")
+        domain = (r["email"] or "@gmail.com").split("@")[-1] or "gmail.com"
+        new = make_email(first, last, domain, used)
+        db.execute("UPDATE participants SET email = ? WHERE id = ?",
+                   (new, r["id"]))
+        used.add(new)
+        fixed += 1
+    return fixed
 # Nigerian mobile prefixes (10-digit local format: 0803-456-7890)
 PHONE_PREFIXES = [
     "0803", "0806", "0810", "0813", "0703", "0705", "0802", "0805",
@@ -1061,16 +1147,9 @@ def generate_profile(scenario: str = "default",
 
     used = used_emails if used_emails is not None else set()
     domain = rng.choice(EMAIL_DOMAINS)
-    local = f"{first.lower()}.{last.lower()}"
-    email = f"{local}@{domain}"
-    if email in used:
-        for _ in range(60):
-            candidate = f"{local}.{rng.randint(1, 999)}@{domain}"
-            if candidate not in used:
-                email = candidate
-                break
-        else:
-            email = f"{local}.{uuid.uuid4().hex[:6]}@{domain}"
+    # name-derived, style-rotated: not every address is first.last,
+    # but every one still reads as the participant's name
+    email = make_email(first, last, domain, used)
     used.add(email)
 
     prefix = rng.choice(PHONE_PREFIXES)

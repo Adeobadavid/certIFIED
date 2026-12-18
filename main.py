@@ -84,6 +84,18 @@ def create_app() -> Flask:
                      for r in db.query("SELECT full_name FROM participants")])
     engine = Engine(config, db)
 
+    # Self-healing: invalid participant emails (spaces/apostrophes from
+    # names like "Ibn Umar") are rebuilt name-derived at every boot.
+    try:
+        from data.generator import email_is_valid, repair_invalid_emails
+        if any(not email_is_valid(r["email"])
+               for r in db.query("SELECT email FROM participants")):
+            fixed = repair_invalid_emails(db)
+            if fixed:
+                db.log(f"Repaired {fixed} invalid participant emails")
+    except Exception:
+        pass
+
     # Free-proxy pool: when empty at boot, scrape + health-check the
     # public lists in the background so parallel workers get distinct
     # egress IPs without anyone editing config by hand.
@@ -263,6 +275,17 @@ def create_app() -> Flask:
         cfg.setdefault("vpn", {})["proxy_pool"] = engine.vpn.proxy_pool
         save_config(cfg)
         return jsonify(rows)
+
+    @app.post("/api/reload")
+    def api_reload():
+        """Hot-reload the generator so the NEXT batch picks up new
+        name/email rules without cancelling the running batch; also
+        re-repairs any invalid emails created meanwhile."""
+        import importlib
+        from data import generator as gen
+        importlib.reload(gen)
+        fixed = gen.repair_invalid_emails(db)
+        return jsonify({"reloaded": True, "emails_fixed": fixed})
 
     @app.get("/api/credentials")
     def api_credentials():
