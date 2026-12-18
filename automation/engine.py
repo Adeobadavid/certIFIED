@@ -60,6 +60,13 @@ class Engine:
         self.current_session: str | None = None
         self.started_at: str | None = None
         self._browser = None
+        # Cloudflare-wave relief: one manager per process, so a profile
+        # switched mid-batch keeps serving every later signup
+        from automation.vpn import VpnManager
+        self.vpn = VpnManager(
+            config,
+            log=lambda msg, *a, **k: self.db.log(str(msg)),
+        )
         # active manual-resume attempts: session_id -> attempt record
         self._resume_attempts: dict[str, dict] = {}
 
@@ -290,7 +297,8 @@ class Engine:
             await browser.start()
             from .thinkific import ThinkificDriver
             driver = ThinkificDriver(browser.page, db=self.db,
-                                     solve_captcha=browser.solve_captcha)
+                                     solve_captcha=browser.solve_captcha,
+                                     vpn=self.vpn)
             await driver.goto(SIGN_IN)
             self.db.log(
                 f"RESUME {session_id}: course sign-in page open "
@@ -599,7 +607,8 @@ class Engine:
             else:
                 browser = self._browser or await self._open_browser(own_browser=False)
             try:
-                wf = CourseWorkflow(self.config, self.db, self.evidence)
+                wf = CourseWorkflow(self.config, self.db, self.evidence,
+                                   vpn=self.vpn)
                 trace = await wf.run(session, profile,
                                      stop_event=self._stop,
                                      pause_event=self._paused,
@@ -748,6 +757,7 @@ class Engine:
         stats = self.db.stats()
         with self.lock:
             attempts = [dict(a) for a in self._resume_attempts.values()]
+        stats["vpn"] = self.vpn.status()
         stats.update({
             "engine_state": self.state,
             "current_session": self.current_session,

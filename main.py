@@ -221,6 +221,16 @@ def create_app() -> Flask:
             "scores": getattr(pipeline, "scores", {}) or {},
         })
 
+    @app.get("/api/vpn")
+    def api_vpn():
+        """Cloudflare-wave relief status: available VPN profiles, the
+        active one, and the last egress-IP switch."""
+        return jsonify(engine.vpn.status())
+
+    @app.post("/api/vpn/switch")
+    def api_vpn_switch():
+        return jsonify(engine.vpn.switch())
+
     @app.get("/api/credentials")
     def api_credentials():
         """The credential label sheet: every account with a label.

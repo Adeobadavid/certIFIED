@@ -45,11 +45,13 @@ class StageResult:
 class CourseWorkflow:
     """Executes one participant session against the course website."""
 
-    def __init__(self, config: dict, db, evidence, screenshot_dir_fn=None):
+    def __init__(self, config: dict, db, evidence, screenshot_dir_fn=None,
+                 vpn=None):
         self.config = config
         self.course = config.get("course", {})
         self.db = db
         self.evidence = evidence
+        self.vpn = vpn
         self.trace: list[StageResult] = []
         self.session: dict = {}
         self.participant: dict = {}
@@ -1202,6 +1204,7 @@ class CourseWorkflow:
             assessment_option=participant.get("assessment_option", "B"),
             solve_captcha=self.browser.solve_captcha,
             db=self.db,
+            vpn=self.vpn,
         )
         try:
             await self._stage("register_or_login",

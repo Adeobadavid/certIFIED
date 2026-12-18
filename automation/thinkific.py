@@ -558,13 +558,15 @@ class ThinkificDriver:
 
     def __init__(self, page: Page, timeout_ms: int = 60000,
                  log=None, assessment_option: str = "B",
-                 solve_captcha=None, db=None, block_assets: bool = False):
+                 solve_captcha=None, db=None, block_assets: bool = False,
+                 vpn=None):
         self.page = page
         self.timeout_ms = timeout_ms
         self.log = log or (lambda *a, **k: None)
         self._solve_captcha = solve_captcha
         self._completion_tried = False
         self.db = db
+        self._vpn = vpn
         # wrong answers remembered from earlier loops: question -> the
         # answer the platform revealed as correct
         self.memory = db.all_learned() if db is not None else {}
@@ -634,6 +636,33 @@ class ThinkificDriver:
     # ------------------------------------------------------------------
     # low level navigation
     # ------------------------------------------------------------------
+    async def _relieve_block(self) -> bool:
+        """Cloudflare survived the cookie re-rolls: rotate the egress IP
+        through the VPN manager and reload with fresh cookies. A new IP
+        draws a new verdict, which is what finally breaks the wave."""
+        if self._vpn is None or not self._vpn.switch_on_block:
+            return False
+        if not await self._is_challenged():
+            return False
+        res = self._vpn.switch()
+        if not res.get("ok"):
+            return False
+        self.log(f"Cloudflare block relieved by VPN switch "
+                 f"({res.get('ip_before')} -> {res.get('ip_after')}); "
+                 f"reloading with fresh cookies")
+        try:
+            await self.page.context.clear_cookies()
+        except Exception:
+            pass
+        try:
+            await self.page.reload(wait_until="domcontentloaded",
+                                  timeout=self.timeout_ms)
+        except Exception:
+            return True
+        await self._update_asset_blocking_for_url(self.page.url)
+        await self._pass_challenge()
+        return True
+
     async def goto(self, url: str, timeout: int | None = None,
                    tries: int = 3) -> str:
         """Navigate with retries - the host is occasionally flaky.
@@ -656,10 +685,12 @@ class ThinkificDriver:
                     self.log(f"Survey redirect detected: {url} -> {final_url} (survey already complete)")
                     await self._update_asset_blocking_for_url(final_url)
                     await self._pass_challenge()
+                    await self._relieve_block()
                     return final_url
                 # Update asset blocking based on new URL
                 await self._update_asset_blocking_for_url(final_url)
                 await self._pass_challenge()
+                await self._relieve_block()
                 return final_url
             except Exception as exc:  # noqa: BLE001
                 last = exc
