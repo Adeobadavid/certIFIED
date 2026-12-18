@@ -53,6 +53,8 @@ class VpnManager:
         self.ip_check_url = cfg.get(
             "ip_check_url", "https://api.ipify.org?format=json")
         self._profiles = [dict(p) for p in (cfg.get("profiles") or [])]
+        # per-browser egress pool: proxy i gives worker i its own IP
+        self.proxy_pool = [str(p) for p in (cfg.get("proxy_pool") or [])]
         self.log = log or (lambda *a, **k: None)
         self.current: str | None = None
         self.switches = 0
@@ -175,6 +177,7 @@ class VpnManager:
         return {"enabled": self.enabled,
                 "switch_on_block": self.switch_on_block,
                 "prewarm": self.prewarm,
+                "proxy_pool_size": len(self.proxy_pool),
                 "configured_profiles": [p.get("name") for p in self._profiles],
                 "discovered_profiles": [p.get("name") for p in self.discover()],
                 "current": self.current,

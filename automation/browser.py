@@ -204,7 +204,7 @@ class BrowserSession:
                  user_data_dir: str | None = None, isolated: bool = True,
                  assist_extension: bool = False, cloak: bool = False,
                  engine: str = "playwright", block_assets: bool = False,
-                 cookies: list | None = None):
+                 cookies: list | None = None, proxy: str | None = None):
         self.headless = headless
         self.timeout_ms = timeout_ms
         self.user_data_dir = user_data_dir
@@ -216,6 +216,9 @@ class BrowserSession:
         # Cloudflare clearance cookies replayed into the fresh context:
         # a known cf_clearance often skips the interstitial entirely
         self._init_cookies = cookies or None
+        # per-browser egress: one proxy per context = one IP per
+        # parallel browser (empty pool = all share the machine egress)
+        self._proxy = proxy or None
         self._owns_browser = False
         self.last_cloak_error = ""
         self._cdp_driver = None
@@ -260,6 +263,7 @@ class BrowserSession:
             locale="en-NG",
             timezone_id="Africa/Lagos",
             user_agent=USER_AGENT,
+            proxy={"server": self._proxy} if self._proxy else None,
         )
         await self.context.add_init_script(INIT_SCRIPT)
         if self._init_cookies:
@@ -379,6 +383,7 @@ class BrowserSession:
                 locale="en-NG",
                 timezone_id="Africa/Lagos",
                 user_agent=USER_AGENT,
+                proxy={"server": self._proxy} if self._proxy else None,
             )
             await self.context.add_init_script(INIT_SCRIPT)
             if self._init_cookies:

@@ -37,7 +37,8 @@
     "switch_on_block": true,
     "prewarm_on_start": true,
     "ip_check_url": "https://api.ipify.org?format=json",
-    "profiles": []
+    "profiles": [],
+    "proxy_pool": []
   },
   "surveys": {
     "how_did_you_hear_about_us": "Adebayo John",

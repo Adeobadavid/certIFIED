@@ -416,7 +416,8 @@ class Engine:
                         else "Batch stopped")
 
     async def _open_browser(self, own_browser: bool = True,
-                            cookies: list | None = None):
+                            cookies: list | None = None,
+                            proxy: str | None = None):
         from .browser import BrowserSession
         course = self.config.get("course", {})
         browser = BrowserSession(
@@ -428,6 +429,7 @@ class Engine:
             engine=str(course.get("browser_engine", "playwright")),
             block_assets=bool(course.get("block_assets", False)),
             cookies=cookies,
+            proxy=proxy,
         )
         try:
             await browser.start()
@@ -561,7 +563,7 @@ class Engine:
                         continue
                 try:
                     await self._run_one(sid, batch_id, retry_at,
-                                        failures)
+                                        failures, worker_idx=idx)
                 finally:
                     inflight.discard(sid)
                 if gap > 0:
@@ -570,7 +572,8 @@ class Engine:
         await asyncio.gather(*(worker(i) for i in range(parallel)))
 
     async def _run_one(self, sid: str, batch_id: str,
-                       retry_at: dict, failures: dict) -> None:
+                       retry_at: dict, failures: dict,
+                       worker_idx: int = 0) -> None:
         """Run one session. Each session owns a dedicated stealth browser
         that is closed after certificate capture (fastest reliable mode)."""
         parallel = max(1, min(20, int(
@@ -614,17 +617,26 @@ class Engine:
                     cookies = json.loads(raw)
                 except Exception:
                     cookies = None
+        # per-browser egress: worker i gets proxy pool slot i, so 10-20
+        # parallel browsers run on 10-20 distinct IPs when a pool is
+        # configured; without one they all share the machine egress
+        proxy = None
+        pool = self.vpn.proxy_pool
+        if pool:
+            proxy = pool[worker_idx % len(pool)]
         browser = None
         try:
             if own_browser:
                 # fresh stealth browser per session, closed in finally:
                 # never reuse a stopped one from self._browser
                 browser = await self._open_browser(own_browser=True,
-                                                   cookies=cookies)
+                                                   cookies=cookies,
+                                                   proxy=proxy)
             else:
                 browser = (self._browser
                            or await self._open_browser(own_browser=False,
-                                                      cookies=cookies))
+                                                      cookies=cookies,
+                                                      proxy=proxy))
             try:
                 wf = CourseWorkflow(self.config, self.db, self.evidence,
                                    vpn=self.vpn)
