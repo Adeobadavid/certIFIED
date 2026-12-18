@@ -624,6 +624,8 @@ class Engine:
         pool = self.vpn.proxy_pool
         if pool:
             proxy = pool[worker_idx % len(pool)]
+            self.db.log(f"worker {worker_idx} signs up via proxy "
+                        f"{proxy}", session_id=sid)
         browser = None
         try:
             if own_browser:

@@ -187,16 +187,51 @@ class CourseWorkflow:
         # fully created), fall back to register. New accounts use normal flow.
         session = self.session or {}
         is_reused = session.get("reused", False)
-        if is_reused:
-            out = await self.driver.authenticate_reused(self.participant)
-        else:
-            out = await self.driver.authenticate(self.participant)
+        try:
+            if is_reused:
+                out = await self.driver.authenticate_reused(self.participant)
+            else:
+                out = await self.driver.authenticate(self.participant)
+        except Exception as exc:
+            out = Outcome(False, f"{type(exc).__name__}: {exc}")
+        if not out.ok and getattr(self.browser, "_proxy", None):
+            # the free proxy stalled or blocked the signup form: drop
+            # it and retry once on the raw / WARP egress
+            self.db.log("Signup via proxy failed - retrying on the raw "
+                        "egress", session_id=session.get("session_id"))
+            await self._drop_signup_proxy()
+            try:
+                if is_reused:
+                    out = await self.driver.authenticate_reused(
+                        self.participant)
+                else:
+                    out = await self.driver.authenticate(self.participant)
+            except Exception as exc:
+                out = Outcome(False, f"{type(exc).__name__}: {exc}")
         if out.ok:
             await self._save_cf_cookies()
+            await self._drop_signup_proxy()
             return StageResult("register_or_login", "ok", out.detail,
                                observations=out.data)
         return StageResult("register_or_login", "failed", out.detail,
                            observations=out.data)
+
+    async def _drop_signup_proxy(self) -> None:
+        """Proxies serve the registration stage ONLY: once the account
+        exists, recreate the context on the raw / WARP egress - proxy
+        hops are slow and Cloudflare stops judging course pages."""
+        try:
+            if self.browser is None or not getattr(
+                    self.browser, "_proxy", None):
+                return
+            await self.browser.swap_context(proxy=None)
+            if self.driver is not None:
+                self.driver.page = self.browser.page
+            self.db.log("Signup done - course runs on the raw/WARP "
+                        "egress (proxy dropped)",
+                        session_id=(self.session or {}).get("session_id"))
+        except Exception:
+            pass
 
     async def stage_enter_course(self) -> StageResult:
         out = await self.driver.enrol()

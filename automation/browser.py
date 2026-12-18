@@ -264,6 +264,7 @@ class BrowserSession:
             timezone_id="Africa/Lagos",
             user_agent=USER_AGENT,
             proxy={"server": self._proxy} if self._proxy else None,
+            ignore_https_errors=True,
         )
         await self.context.add_init_script(INIT_SCRIPT)
         if self._init_cookies:
@@ -384,6 +385,7 @@ class BrowserSession:
                 timezone_id="Africa/Lagos",
                 user_agent=USER_AGENT,
                 proxy={"server": self._proxy} if self._proxy else None,
+                ignore_https_errors=True,
             )
             await self.context.add_init_script(INIT_SCRIPT)
             if self._init_cookies:
@@ -399,6 +401,56 @@ class BrowserSession:
                     pass
             self.page = await self.context.new_page()
         return self
+
+    async def swap_context(self, proxy: str | None = None,
+                          cookies: list | None = None) -> None:
+        """Recreate the page/context on a DIFFERENT egress, keeping the
+        same CDP browser process.
+
+        Used after signup: the registration runs behind a proxy IP, then
+        the course itself runs on the raw / WARP egress (proxies are
+        slow and only needed while Cloudflare is judging the new
+        account). Cookies captured in the old context travel over.
+        """
+        old = self.context
+        old_cookies: list = []
+        if old is not None:
+            try:
+                old_cookies = await old.cookies()
+            except Exception:
+                old_cookies = []
+        self.context = await self.browser.new_context(
+            viewport={"width": 1366, "height": 900},
+            locale="en-NG",
+            timezone_id="Africa/Lagos",
+            user_agent=USER_AGENT,
+            proxy={"server": proxy} if proxy else None,
+            ignore_https_errors=True,
+        )
+        await self.context.add_init_script(INIT_SCRIPT)
+        carry = list(old_cookies or [])
+        carry += list(cookies or [])
+        if carry:
+            try:
+                await self.context.add_cookies(carry)
+            except Exception:
+                pass
+        try:
+            self.context.set_default_timeout(self.timeout_ms)
+        except Exception:
+            pass
+        if self.block_assets:
+            try:
+                await self.context.route("**/*", _route_block_heavy)
+            except Exception:
+                pass
+        self.page = await self.context.new_page()
+        self._proxy = proxy
+        if old is not None:
+            try:
+                await old.close()
+            except Exception:
+                pass
 
     async def new_page(self) -> Page:
         """Open another page in the same (isolated) context."""
