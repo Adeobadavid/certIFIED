@@ -58,6 +58,16 @@ class EvidenceManager:
         self.dedupe = dedupe
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _rel(image_path: str) -> str:
+        """relpath against BASE_DIR, tolerating another drive letter:
+        certificates live on G: while the project lives on C:, and
+        os.path.relpath raises ValueError across mounts."""
+        try:
+            return os.path.relpath(image_path, BASE_DIR)
+        except ValueError:
+            return image_path
+
     def save_certificate(self, session: dict, participant: dict | None,
                          image_bytes: bytes, width: int | None = None,
                          height: int | None = None,
@@ -95,7 +105,8 @@ class EvidenceManager:
             if existing and existing.get("image_path") and os.path.exists(existing["image_path"]):
                 image_path = existing["image_path"]
                 self.db.log(
-                    f"Certificate duplicate - reusing existing: {os.path.relpath(image_path, BASE_DIR)}",
+                    f"Certificate duplicate - reusing existing: "
+                    f"{self._rel(image_path)}",
                     session_id=session_id,
                 )
                 record = {
@@ -149,7 +160,7 @@ class EvidenceManager:
         self._update_index()
         self.db.log(
             f"Certificate {'(duplicate) ' if duplicate else ''}saved: "
-            f"{os.path.relpath(image_path, BASE_DIR)}",
+            f"{self._rel(image_path)}",
             session_id=session_id,
         )
         record["duplicate"] = duplicate

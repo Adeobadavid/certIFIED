@@ -558,7 +558,7 @@ class ThinkificDriver:
 
     def __init__(self, page: Page, timeout_ms: int = 60000,
                  log=None, assessment_option: str = "B",
-                 solve_captcha=None, db=None):
+                 solve_captcha=None, db=None, block_assets: bool = False):
         self.page = page
         self.timeout_ms = timeout_ms
         self.log = log or (lambda *a, **k: None)
@@ -574,6 +574,10 @@ class ThinkificDriver:
         self._fast_nav_ready = False
         self._last_confirm_err = ""
         self._assets_blocked = False
+        # Asset blocking is OPT-IN and OFF by default: blocking images
+        # prevents the certificate artwork from rendering, which forced a
+        # full-page screenshot instead of the artwork-only snip.
+        self._asset_blocking_allowed = bool(block_assets)
 
     # ------------------------------------------------------------------
     # asset blocking control
@@ -583,7 +587,13 @@ class ThinkificDriver:
         
         When enabled, blocks images, fonts, stylesheets, media.
         When disabled, allows all assets through.
+        
+        Blocking is OPT-IN (`_asset_blocking_allowed`): when off this is a
+        no-op, so images/fonts/media always load - the certificate
+        artwork must render for the artwork-only snip.
         """
+        if not self._asset_blocking_allowed:
+            return
         if block and not self._assets_blocked:
             # Block images, fonts, stylesheets, media
             await self.page.route("**/*", lambda route: route.abort() 
@@ -1283,8 +1293,19 @@ class ThinkificDriver:
         # banner + CONTINUE but no Mark Incomplete marker
         st0 = await self.page.evaluate(PAGE_STATE_JS)
         if st0 and st0.get("completed"):
+            old_url = self.page.url or ""
             await self._click_continue()
-            return Outcome(True, "completion screen; continued")
+            # let Ember serve the next item; re-press CONTINUE while the
+            # player is still standing on this completion screen
+            for _ in range(6):
+                await asyncio.sleep(500/1000)
+                if (self.page.url or "") != old_url:
+                    break
+                await self._click_continue()
+            _, ended_ident = parse_kind(self.page.url or "")
+            return Outcome(True, "completion screen; continued",
+                          {"advanced": bool(ended_ident
+                                           and ended_ident != item.ident)})
         if item.kind == "lesson":
             out = await self._complete_video(item)
         elif item.kind == "survey":
@@ -1556,6 +1577,19 @@ class ThinkificDriver:
         # Final verification: ensure survey is actually complete on platform
         if await self.page_completed():
             return Outcome(True, "survey completed (recovery)")
+        # The platform may have registered the survey and navigated away:
+        # reload the survey URL once - if it now redirects to ANY other
+        # item, the survey is complete on the platform (goto() detects the
+        # redirect and returns the final URL).
+        try:
+            final_url = await self.goto(item.url)
+            if "/surveys/" not in (final_url or ""):
+                return Outcome(True, "survey complete (recovery) - platform "
+                               "redirected to the next item")
+        except Exception:
+            pass
+        if await self.page_completed():
+            return Outcome(True, "survey completed (recovery)")
         # If widget cleared but page says complete, accept it
         final = await self.page.evaluate(SURVEY_STATE_JS)
         fq = (final or {}).get("question") or {}
@@ -1584,31 +1618,52 @@ class ThinkificDriver:
         return Outcome(True, f"survey walked ({walked} questions, recovery)")
 
     async def _click_continue(self) -> bool:
-        """Press CONTINUE once, without clicking quiz NEXT by accident."""
-        try:
-            return bool(await self.page.evaluate("""() => {
-                const root = document.querySelector('.course-player__content')
-                          || document.querySelector('main') || document;
-                const btns = Array.from(root.querySelectorAll(
-                    'button, a[role="button"], a'));
-                const b = btns.find(x => /continue|complete & continue/i.test(
-                    (x.innerText || x.textContent || '')));
-                if (!b) return false;
-                b.click();
-                return true;
-            }"""))
-        except Exception:
-            return False
+        """Press CONTINUE once, without clicking quiz NEXT by accident.
+
+        The course player lives in an iframe: a completion-screen
+        CONTINUE that only exists inside the frame must still be found,
+        otherwise a survey "completes" but the player never leaves the
+        survey page - the survey<->module ping-pong loop.
+        """
+        frames = [self.page.main_frame]
+        frames += [f for f in self.page.frames
+                   if f is not self.page.main_frame]
+        for fr in frames:
+            try:
+                clicked = await fr.evaluate("""() => {
+                    const root = document.querySelector(
+                        '.course-player__content')
+                                  || document.querySelector('main')
+                                  || document;
+                    const btns = Array.from(root.querySelectorAll(
+                        'button, a[role="button"], a'));
+                    const b = btns.find(x => /continue|complete & continue/i.test(
+                        (x.innerText || x.textContent || '')));
+                    if (!b) return false;
+                    b.click();
+                    return true;
+                }""")
+            except Exception:
+                continue
+            if clicked:
+                return True
+        return False
 
     async def advance(self) -> bool:
-        """Advance once and wait for Ember to serve the next item."""
+        """Advance once and wait for Ember to serve the next item.
+
+        The wait is generous: a completion-screen CONTINUE can take a
+        few seconds to re-render the player, and judging it "not
+        advanced" too early is what made the chain bounce between a
+        finished survey and the next module.
+        """
         old_url = self.page.url or ""
         clicked = await self._click_continue()
         if clicked:
             try:
                 await self.page.wait_for_function(
                     "(old) => location.href !== old", arg=old_url,
-                    timeout=1200)
+                    timeout=4000)
             except PWTimeout:
                 pass
         return (self.page.url or "") != old_url
@@ -2212,12 +2267,26 @@ class ThinkificDriver:
             # BOUNCE CHECK DURING SURVEY: after each CONFIRM, check if we got
             # redirected away from the survey (e.g., "get to know you" bouncing)
             current_kind, current_ident = parse_kind(self.page.url or "")
-            if current_kind == "survey" and current_ident == ident:
+            fully_answered = bool(expected_total) and (
+                answered >= expected_total or last_done >= expected_total)
+            if current_kind == "survey" and current_ident == item.ident:
                 # Still on the same survey - good, continue
                 pass
-            elif current_kind == "survey" and current_ident != ident:
+            elif current_kind == "survey" and current_ident != item.ident:
+                if fully_answered:
+                    # every question answered and the platform moved us to
+                    # ANOTHER survey: this one is registered complete
+                    return Outcome(
+                        True,
+                        f"survey answered ({answered} questions), platform "
+                        f"moved on to survey {current_ident}",
+                        data={"answered": answered,
+                              "required": expected_total,
+                              "counter_done": max(last_done, answered),
+                              "counter_total": expected_total})
                 # Redirected to a DIFFERENT survey - bounce detected!
-                self.log(f"Survey bounce detected: redirected from {ident} to {current_ident} - re-navigating")
+                self.log(f"Survey bounce detected: redirected from "
+                         f"{item.ident} to {current_ident} - re-navigating")
                 await self.goto(item.url)
                 await asyncio.sleep(1)
                 frame, state = await self._survey_target()
@@ -2230,7 +2299,20 @@ class ThinkificDriver:
                 continue
             else:
                 # Redirected away from survey entirely (module page, etc.)
-                self.log(f"Survey {ident} bounced away from survey page - re-navigating")
+                if fully_answered:
+                    # every question answered and the platform advanced:
+                    # the redirect IS the completion signal - do NOT bounce
+                    # back to the survey (that was the ping-pong loop)
+                    return Outcome(
+                        True,
+                        f"survey answered ({answered} questions), platform "
+                        f"advanced to the next item",
+                        data={"answered": answered,
+                              "required": expected_total,
+                              "counter_done": max(last_done, answered),
+                              "counter_total": expected_total})
+                self.log(f"Survey {item.ident} bounced away from survey "
+                         f"page - re-navigating")
                 await self.goto(item.url)
                 await asyncio.sleep(1)
                 frame, state = await self._survey_target()

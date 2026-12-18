@@ -1,7 +1,7 @@
 {
   "server": {
     "host": "127.0.0.1",
-    "port": 8767
+    "port": 8765
   },
   "course": {
     "url": "https://msmehub.org/youthempoweredng/",

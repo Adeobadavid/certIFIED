@@ -28,8 +28,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     duration_seconds REAL,
     retry_count      INTEGER NOT NULL DEFAULT 0,
     last_error       TEXT,
-    certificate_path TEXT,
-    reused           INTEGER NOT NULL DEFAULT 0
+    certificate_path TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_batch  ON sessions(batch_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
@@ -162,6 +161,18 @@ class Database:
             if cols and "survey_json" not in cols:
                 conn.execute(
                     "ALTER TABLE participants ADD COLUMN survey_json TEXT")
+            # Lightweight migration: mark sessions that re-use an existing
+            # account (the reuse-first queueing path needs this flag).
+            cols = {r["name"] for r in
+                    conn.execute("PRAGMA table_info(sessions)")}
+            if cols and "reused" not in cols:
+                conn.execute(
+                    "ALTER TABLE sessions ADD COLUMN reused INTEGER NOT NULL DEFAULT 0")
+            # Sessions whose certificate was captured count as successful
+            # even when a trailing stage reported failure after the snip.
+            conn.execute(
+                "UPDATE sessions SET status = 'completed' "
+                "WHERE certificate_path IS NOT NULL AND status <> 'completed'")
 
     @contextmanager
     def connect(self):
@@ -283,11 +294,12 @@ class Database:
     # sessions
     # ------------------------------------------------------------------
     def insert_session(self, session_id: str, batch_id: str,
-                       participant_id: int | None = None, reused: int = 0):
+                       participant_id: int | None = None,
+                       reused: bool = False):
         self.execute(
             "INSERT OR REPLACE INTO sessions(session_id, batch_id, participant_id,"
             " status, retry_count, reused) VALUES (?,?,?,'pending',0,?)",
-            (session_id, batch_id, participant_id, reused),
+            (session_id, batch_id, participant_id, 1 if reused else 0),
         )
 
     def update_session(self, session_id: str, **fields):

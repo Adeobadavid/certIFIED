@@ -1075,7 +1075,7 @@ def generate_profile(scenario: str = "default",
 
     prefix = rng.choice(PHONE_PREFIXES)
     suffix = "".join(str(rng.randint(0, 9)) for _ in range(7))
-    phone = f"{prefix}{suffix}"  # 08034567890 (no hyphens)
+    phone = f"{prefix}-{suffix[:3]}-{suffix[3:]}"          # 0803-456-7890
 
     scenario_cfg = SCENARIOS.get(scenario, SCENARIOS["default"])
     survey = dict(scenario_cfg["survey"])

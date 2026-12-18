@@ -503,10 +503,31 @@ class CourseWorkflow:
                 # The CTA ("Get your certificate" / "Visit completion page") 
                 # is the authoritative signal that the course is complete.
                 if st and st.get("certificate_cta"):
-                    self.db.log("GET YOUR CERTIFICATE visible - proceeding "
-                                "directly to certificate", session_id=sid)
-                    finished = True
-                    break
+                    pending = pending_items()
+                    if not pending:
+                        self.db.log("GET YOUR CERTIFICATE visible - proceeding "
+                                    "directly to certificate", session_id=sid)
+                        finished = True
+                        break
+                    # The CTA can appear while a trivial item is still
+                    # pending (e.g. the "Congratulations!" text page):
+                    # take that item first - it is one pass-through click -
+                    # instead of jumping to the certificate and leaving
+                    # the course at 65/66.
+                    tgt = next_target()
+                    cur = current_item()
+                    if tgt is not None and (cur is None or
+                                            cur.ident != tgt.ident):
+                        if cta_handled_for != tgt.ident:
+                            cta_handled_for = tgt.ident
+                            self.db.log(
+                                f"CTA visible but {tgt.ident} [{tgt.kind}] "
+                                f"still pending - taking it first before the "
+                                f"certificate", session_id=sid)
+                            await goto_item(tgt)
+                            continue
+                    # already standing on (or navigated for) the pending
+                    # item: fall through and process it normally below
                  
                 # Check for partial modules BEFORE any early exit.
                 # If modules are partial, we MUST re-open their items first.
@@ -526,32 +547,43 @@ class CourseWorkflow:
                 # the final survey "Let's hear from you" appears
                 # ---------------------------------------------------------
                 if st and st.get("course_done") and st.get("has_continue"):
-                    done_presses += 1
-                    if done_presses <= 2:
-                        self.db.log("Course completion screen: pressing "
-                                    "Complete & Continue", session_id=sid)
-                        await driver.advance()
-                        for _ in range(12):
-                            await asyncio.sleep(250 / 1000)
-                            st2 = await page_state()
-                            if st2 and (st2.get("has_radio")
-                                        or st2.get("has_textarea")
-                                        or st2.get("has_input")
-                                        or st2.get("selects")
-                                        or st2.get("course_done")):
-                                break
-                        continue
-                    # the button stopped advancing - go straight to the
-                    # pending survey instead of spinning on the banner
-                    surv = next((i for i in pending_items()
-                                 if i.kind == "survey"), None)
-                    if surv is not None:
-                        self.db.log("End-of-course banner did not advance - "
-                                    f"opening survey {surv.ident} directly",
-                                    session_id=sid)
-                        await goto_item(surv)
-                        continue
-                    break
+                    # An unfinished item standing on this screen (the
+                    # "Congratulations!" text page) is processed by the
+                    # normal path below; the banner is only pressed
+                    # through when nothing pending stands on it.
+                    if item is not None and item.ident not in tried and not (
+                            self.item_results.get(item.ident)
+                            or Outcome(False)).ok:
+                        pass
+                    else:
+                        done_presses += 1
+                        if done_presses <= 2:
+                            self.db.log(
+                                "Course completion screen: pressing "
+                                "Complete & Continue", session_id=sid)
+                            await driver.advance()
+                            for _ in range(12):
+                                await asyncio.sleep(250 / 1000)
+                                st2 = await page_state()
+                                if st2 and (st2.get("has_radio")
+                                            or st2.get("has_textarea")
+                                            or st2.get("has_input")
+                                            or st2.get("selects")
+                                            or st2.get("course_done")):
+                                    break
+                            continue
+                        # the button stopped advancing - go straight to
+                        # the pending survey instead of spinning
+                        surv = next((i for i in pending_items()
+                                     if i.kind == "survey"), None)
+                        if surv is not None:
+                            self.db.log(
+                                "End-of-course banner did not advance - "
+                                f"opening survey {surv.ident} directly",
+                                session_id=sid)
+                            await goto_item(surv)
+                            continue
+                        break
 
                 # ---------------------------------------------------------
                 # a completed page with a CONTINUE button: verify the
@@ -565,6 +597,14 @@ class CourseWorkflow:
                             done = await driver.is_completed()
                         except Exception:
                             done = False
+                        if not done and st.get("completed"):
+                            # surveys (and quizzes) never render the
+                            # "Mark Incomplete" marker: the platform's OWN
+                            # "Survey completed" banner + CONTINUE is the
+                            # proof. Rejecting it left the chain walking
+                            # past a finished survey without recording it -
+                            # the survey<->module ping-pong.
+                            done = True
                         if done:
                             self.item_results[item.ident] = Outcome(
                                 True, "completed on platform")
@@ -728,7 +768,15 @@ class CourseWorkflow:
                             session_id=sid)
                         rout = await driver.force_survey(item, self.participant)
                         if rout.ok:
-                            if await driver.is_completed():
+                            done_ok = await driver.page_completed()
+                            if not done_ok:
+                                # the platform may have registered the survey
+                                # and navigated away: any URL that is no
+                                # longer this survey means it is complete
+                                cur_kind, _cid = parse_kind(
+                                    driver.page.url or "")
+                                done_ok = cur_kind != "survey"
+                            if done_ok:
                                 out = rout
                                 ms = int((time.monotonic() - t0) * 1000)
                             else:
@@ -805,27 +853,27 @@ class CourseWorkflow:
                         if nxt is not None:
                             await goto_item(nxt)
                     else:
-                        # SURVEY BOUNCE PREVENTION: after advancing from a survey,
-                        # verify we're not bouncing back to the same survey.
-                        # Some surveys (like "get to know you") appear complete but
-                        # the platform redirects back to them.
+                        # SURVEY BOUNCE PREVENTION: after advancing from a
+                        # survey, let any redirect SETTLE before judging.
+                        # Poll up to ~6s (re-pressing CONTINUE while the
+                        # player stands on this exact survey): only a
+                        # survey the player still refuses to leave is a
+                        # genuine bounce that needs re-processing.
                         if item.kind == "survey":
-                            await asyncio.sleep(1)  # let any redirect settle
-                            current_kind, current_ident = parse_kind(driver.page.url or "")
-                            if current_kind == "survey" and current_ident == ident:
-                                # Bounced back to the same survey - it wasn't actually complete
-                                self.db.log(f"Survey bounce detected for {ident} - "
-                                            f"re-processing", session_id=sid)
-                                # Remove from completed so it gets re-processed properly
-                                self.item_results.pop(ident, None)
-                                force_reopen.add(ident)
-                                await goto_item(item)
-                                continue
-                            # Also check if we're on a module page that immediately redirects back
-                            current_kind2, current_ident2 = parse_kind(driver.page.url or "")
-                            if current_kind2 == "survey" and current_ident2 == ident:
-                                self.db.log(f"Survey bounce detected (delayed) for {ident} - "
-                                            f"re-processing", session_id=sid)
+                            bounced = True
+                            for _ in range(12):
+                                await asyncio.sleep(500/1000)
+                                ck, ci = parse_kind(driver.page.url or "")
+                                if not (ck == "survey" and ci == ident):
+                                    bounced = False
+                                    break
+                                await driver.advance()
+                            if bounced:
+                                self.db.log(
+                                    f"Survey bounce detected for {ident} - "
+                                    f"re-processing", session_id=sid)
+                                # Remove from completed so it gets
+                                # re-processed properly
                                 self.item_results.pop(ident, None)
                                 force_reopen.add(ident)
                                 await goto_item(item)

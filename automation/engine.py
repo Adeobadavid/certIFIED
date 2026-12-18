@@ -614,6 +614,13 @@ class Engine:
                 raise
             ok = any(t["name"] == "finalize" and t["status"] == "ok"
                      for t in trace)
+            if not ok:
+                # a captured certificate IS the successful loop: count the
+                # session as completed even when a trailing stage tripped
+                # after the snip (evidence save, finalize retry, ...)
+                ok = bool(self.db.query(
+                    "SELECT id FROM certificates WHERE session_id = ?",
+                    (sid,)))
             failed_stage = next((t for t in trace
                                  if t["status"] == "failed"), None)
             status = "completed" if ok else "failed"
